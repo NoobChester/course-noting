@@ -26,7 +26,10 @@ def main():
 
     api_stashed = False
     try:
-        if os.path.exists(SRC_APP_API):
+        if not os.path.exists(SRC_APP_API) and os.path.exists(SRC_STASH_API):
+            print("=== Step 2: Detected previously stashed API routes; will restore after build ===")
+            api_stashed = True
+        elif os.path.exists(SRC_APP_API):
             print("=== Step 2: Stashing server API routes for static export ===")
             if os.path.exists(SRC_STASH_API):
                 shutil.rmtree(SRC_STASH_API)
@@ -34,6 +37,8 @@ def main():
             api_stashed = True
 
         print("=== Step 3: Compiling static HTML export with Next.js ===")
+        if os.path.exists(OUT_DIR):
+            shutil.rmtree(OUT_DIR)
         next_types_dir = os.path.join(BASE_DIR, ".next", "types")
         if os.path.exists(next_types_dir):
             shutil.rmtree(next_types_dir, ignore_errors=True)
@@ -53,7 +58,27 @@ def main():
                 f.write("")
             print(f"Created {nojekyll_file} for GitHub Pages.")
 
-        print("\nStatic export successfully generated in /out ready for GitHub Pages!")
+        required_paths = [
+            os.path.join(OUT_DIR, "index.html"),
+            os.path.join(OUT_DIR, "404.html"),
+            os.path.join(OUT_DIR, ".nojekyll"),
+            os.path.join(OUT_DIR, "_next"),
+            os.path.join(OUT_DIR, "data", "catalog.json"),
+        ]
+        missing = [p for p in required_paths if not os.path.exists(p)]
+        if missing:
+            raise RuntimeError(f"Static export verification failed; missing: {missing}")
+
+        file_count = sum(len(files) for _, _, files in os.walk(OUT_DIR))
+        total_bytes = sum(
+            os.path.getsize(os.path.join(root, fname))
+            for root, _, files in os.walk(OUT_DIR)
+            for fname in files
+        )
+        print(
+            f"\nStatic export verified in /out ({file_count} files, "
+            f"{total_bytes / (1024 * 1024):.2f} MB) ready for GitHub Pages!"
+        )
 
     finally:
         if api_stashed and os.path.exists(SRC_STASH_API):
