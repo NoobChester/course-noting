@@ -139,6 +139,21 @@ python scripts/bundle_packs.py
 
 ---
 
+## 🤖 AI Agent Skills (`.agents/skills/`)
+
+This repository ships modular agent skills under `.agents/skills/` to automate course harvesting and study generation (while keeping all course data strictly local under gitignored `/courses/*`):
+
+| Skill | Layer | Purpose |
+| :--- | :--- | :--- |
+| `course-transcript-harvester` | **Layer A** | Stage 0 scripts (`format_transcripts.py`, `extract_slide_highlights.py`, `build_concept_glossary.py`, `validate_dossiers.py`) + two-half lossless denoising and cross-lecture `master_index.md` / `concept_graph.json`. |
+| `course-exam-guide` | **Layer B3** | Distills Layer A dossiers into a rule-compliant 2-page Landscape A4 LaTeX/PDF/Markdown cheat sheet + tiered active-recall drill pack (`verify_exam_guide.py`). |
+| `course-study-hub` | **Layer B1** | Scaffolds and populates interactive Next.js Study Hub concept sheets & question cards. |
+| `course-textbook-hub` | **Layer B2** | Synthesizes multi-chapter LaTeX textbooks and syncs boxed pedagogy into the Study Hub. |
+
+**Optional Python/TeX Dependencies:** `pymupdf` (for Stage 0B visual highlight extraction & PDF page-count checks) and [Tectonic](https://tectonic-typesetting.github.io/) on `PATH` (for compiling `2page_exam_sheet.tex`). Stage 0A and dossier validation require only Python's standard library.
+
+---
+
 ## 💾 Save, Load & Cross-Device Sync
 
 1. Click **Save / Load** in the top navigation bar.

@@ -1,0 +1,145 @@
+% ==============================================================================
+% Generic 2-Page A4 Double-Sided Exam Cheat Sheet Starter (STEM Edition)
+% Landscape A4, 3 Columns | Compile: tectonic -X compile 2page_exam_sheet.tex
+% ==============================================================================
+\documentclass[10pt]{article}
+\usepackage[a4paper,landscape,left=4.0mm,right=4.0mm,top=3.8mm,bottom=3.8mm]{geometry}
+\usepackage{multicol}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage[dvipsnames,table]{xcolor}
+\usepackage{booktabs,array,tabularx}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,decorations.markings}
+
+% --- Zero-Float Ultra-Dense Layout ---
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.65pt}
+\setlength{\columnsep}{2.8mm}
+\setlength{\columnseprule}{0.25pt}
+\setlength{\fboxsep}{1.4pt}
+\setlength{\fboxrule}{0.45pt}
+\allowdisplaybreaks
+\tolerance=900
+\emergencystretch=1.0em
+
+\setlist[itemize]{leftmargin=0.9em,itemsep=0.15pt,topsep=0.35pt,parsep=0pt}
+\setlist[enumerate]{leftmargin=1.05em,itemsep=0.15pt,topsep=0.35pt,parsep=0pt}
+
+% --- Tight Display Math Spacing ---
+\AtBeginDocument{%
+  \fontsize{8.4}{9.5}\selectfont
+  \setlength{\abovedisplayskip}{1.3pt plus 0.3pt minus 0.2pt}%
+  \setlength{\belowdisplayskip}{1.3pt plus 0.3pt minus 0.2pt}%
+  \setlength{\abovedisplayshortskip}{0.8pt}%
+  \setlength{\belowdisplayshortskip}{0.8pt}%
+}
+
+% --- Colour Palette (Purple = Must-Remember, Red = Mark Traps, Teal = Algorithms/TikZ) ---
+\definecolor{navyHdr}{HTML}{1E3A8A}
+\definecolor{purpleHdr}{HTML}{6D28D9}
+\definecolor{purpleBg}{HTML}{F5F3FF}
+\definecolor{redHdr}{HTML}{B91C1C}
+\definecolor{redBg}{HTML}{FEF2F2}
+\definecolor{tealHdr}{HTML}{0F766E}
+\definecolor{tealBg}{HTML}{F0FDFA}
+\definecolor{slateTxt}{HTML}{334155}
+\definecolor{arcBlue}{HTML}{1D4ED8}
+\definecolor{cutOrange}{HTML}{EA580C}
+
+% --- Section & Inline Semantic Macros ---
+\newcommand{\secbar}[3]{%
+  \par\vspace{1.2pt}\noindent
+  \colorbox{#1}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{%
+    \bfseries\color{white}#2\hfill\normalfont\tiny\color{white}#3}}%
+  \par\nopagebreak\vspace{0.6pt}%
+}
+\newcommand{\callout}[3]{%
+  \par\vspace{0.7pt}\noindent
+  \fcolorbox{#2}{#1}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{#3}}%
+  \par\vspace{0.7pt}%
+}
+\newcommand{\must}[1]{\ifmmode\textcolor{purpleHdr}{\boldsymbol{#1}}\else\textbf{\color{purpleHdr}#1}\fi}
+\newcommand{\trap}[1]{\ifmmode\textcolor{redHdr}{\boldsymbol{#1}}\else\textbf{\color{redHdr}#1}\fi}
+\newcommand{\alg}[1]{\ifmmode\textcolor{tealHdr}{\boldsymbol{#1}}\else\textbf{\color{tealHdr}#1}\fi}
+
+% --- Course-Specific Math Operators & Shorthands (Customize Per Course) ---
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Prob}{\mathbb{P}}
+
+% --- TikZ Styles for Micro-Diagrams ---
+\tikzset{
+  axis/.style={-Stealth,thin,black!55},
+  cpath/.style={thick,arcBlue,postaction={decorate},decoration={markings,mark=at position 0.55 with {\arrow{Stealth[length=3.2pt]}}}},
+  cutline/.style={thick,cutOrange,dashed},
+  pole/.style={redHdr,fill=redHdr},
+}
+
+\begin{document}
+
+% ==============================================================================
+% SIDE 1
+% ==============================================================================
+\noindent\colorbox{navyHdr}{\parbox{\dimexpr\textwidth-2\fboxsep\relax}{%
+  \scriptsize\bfseries\color{white} <COURSE\_CODE> SIDE 1 (<First Half Units>)
+  \hfill\normalfont\color{white} <Term> $\cdot$ Examinable: <Scope> $\cdot$ Purple=Theorem | Red=Mark Trap | Teal=Method/TikZ
+}}
+\vspace{-2.5pt}
+
+\begin{multicols*}{3}
+
+\secbar{purpleHdr}{1. Core Definitions \& Hypotheses}{Unit 1--2}
+\begin{itemize}
+  \item Replace this block with high-yield definitions, domains, and exact theorem hypotheses.
+  \item Mark high-frequency exam formulas with \must{highlight emphasis} and edge cases with \trap{Mark Trap}.
+\end{itemize}
+\callout{redBg}{redHdr}{\trap{Common Mark Trap:} List missing boundary checks, domain exclusions, or sign errors penalized by rubrics.}
+
+\secbar{tealHdr}{2. Step-by-Step Solution Algorithm}{Unit 3}
+\begin{enumerate}
+  \item Verify hypotheses before applying the theorem or transform.
+  \item Carry out the standard algebraic/analytic computation template cleanly.
+\end{enumerate}
+
+\end{multicols*}
+
+\newpage
+
+% ==============================================================================
+% SIDE 2
+% ==============================================================================
+\noindent\colorbox{navyHdr}{\parbox{\dimexpr\textwidth-2\fboxsep\relax}{%
+  \scriptsize\bfseries\color{white} <COURSE\_CODE> SIDE 2 (<Second Half Units> \& Exam Checklists)
+  \hfill\normalfont\color{white} Purple=Theorem | Red=Mark Trap | Teal=Method/TikZ
+}}
+\vspace{-2.5pt}
+
+\begin{multicols*}{3}
+
+\secbar{purpleHdr}{3. Advanced Theorems, Transforms \& Estimates}{Unit 4--6}
+\begin{itemize}
+  \item Add core second-half theorems, series/transform tables, and error bounds here.
+\end{itemize}
+\callout{tealBg}{tealHdr}{\alg{Quick Verification Checklist:} Sanity-check units/dimensions, boundary values, and special cases.}
+
+\secbar{tealHdr}{4. Micro-Diagram \& Geometric Intuition Slot}{Unit 4--6}
+\noindent\begin{minipage}[c]{0.34\linewidth}
+\centering
+\begin{tikzpicture}[scale=0.55]
+  \draw[axis] (-1.2,0)--(1.2,0);
+  \draw[axis] (0,-1.0)--(0,1.1);
+  \draw[cpath] (-0.8,0)--(0.8,0) arc (0:180:0.8);
+  \fill[pole] (0,0.4) circle (1.6pt);
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.64\linewidth}
+  Replace this sample vector diagram with course-specific contour, phase-plane, or state diagrams kept inside \texttt{\textbackslash linewidth}.
+\end{minipage}
+
+\end{multicols*}
+\end{document}
