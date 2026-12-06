@@ -11,7 +11,9 @@ import {
   Menu,
   X,
   HardDrive,
-  Globe
+  Globe,
+  BookOpen,
+  Layers
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import { getCourseCatalog, setActiveCourseId } from "@/lib/pack-loader";
@@ -113,16 +115,20 @@ export function Navbar() {
     setIsDropdownOpen(false);
     setMobileMenuOpen(false);
     window.dispatchEvent(new CustomEvent("cn_active_course_change", { detail: { courseId: c.id } }));
-    if (pathname === "/") {
-      router.replace(`/?course=${encodeURIComponent(c.id)}`);
+    const encoded = encodeURIComponent(c.id);
+    if (pathname === "/" || pathname.startsWith("/concepts") || pathname.startsWith("/questions")) {
+      router.replace(`${pathname}?course=${encoded}`);
     } else {
-      router.push(`/?course=${encodeURIComponent(c.id)}`);
+      router.push(`/?course=${encoded}`);
     }
   };
 
+  const courseQuery = activeCourse.id ? `?course=${encodeURIComponent(activeCourse.id)}` : "";
   const navLinks = [
-    { href: "/", label: "Ingestion", icon: Download },
-    { href: "/courses", label: "Courses", icon: GraduationCap }
+    { href: "/", matchPath: "/", label: "Ingestion", icon: Download },
+    { href: `/concepts${courseQuery}`, matchPath: "/concepts", label: "Concepts", icon: BookOpen },
+    { href: `/questions${courseQuery}`, matchPath: "/questions", label: "Questions", icon: Layers },
+    { href: "/courses", matchPath: "/courses", label: "Courses", icon: GraduationCap }
   ];
 
   return (
@@ -221,10 +227,11 @@ export function Navbar() {
             <nav className="flex items-center gap-1.5">
               {navLinks.map((item) => {
                 const Icon = item.icon;
-                const isActive = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                const isActive =
+                  item.matchPath === "/" ? pathname === "/" : pathname.startsWith(item.matchPath);
                 return (
                   <Link
-                    key={item.href}
+                    key={item.matchPath}
                     href={item.href}
                     className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
                       isActive
@@ -287,10 +294,11 @@ export function Navbar() {
             <div className="space-y-1">
               {navLinks.map((item) => {
                 const Icon = item.icon;
-                const isActive = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                const isActive =
+                  item.matchPath === "/" ? pathname === "/" : pathname.startsWith(item.matchPath);
                 return (
                   <Link
-                    key={item.href}
+                    key={item.matchPath}
                     href={item.href}
                     onClick={() => setMobileMenuOpen(false)}
                     className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
