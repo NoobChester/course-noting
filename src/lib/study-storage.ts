@@ -1,24 +1,167 @@
 "use client";
 
-import { Concept, CourseMeta, Question, QuestionMeta, UserQuestionData } from "./types";
+import {
+  Concept,
+  CourseMeta,
+  CourseUserState,
+  FullBackupPayload,
+  Question,
+  QuestionMeta,
+  UserQuestionData
+} from "./types";
 import { fetchBasePack, fetchLecturePack, getActiveCourseId, isLayer2Enabled, mergePacks } from "./pack-loader";
+import {
+  formatBackupString,
+  mergeCourseQuestions,
+  sanitizeCourseId
+} from "./backup-format";
 
-const STATIC_USER_STATE_PREFIX = "cn_study_state_";
+export const STATIC_USER_STATE_PREFIX = "cn_study_state_";
+const LEGACY_USER_PREFIXES = ["cn_progress_", "cn_user_q_", "cn_user_", "math_user_"];
 
-function getStaticUserState(courseId: string): Record<string, UserQuestionData> {
+/** Read per-question study state for one course from browser localStorage. */
+export function getStaticUserState(courseId: string): Record<string, UserQuestionData> {
   if (typeof window === "undefined") return {};
   try {
-    const raw = localStorage.getItem(`${STATIC_USER_STATE_PREFIX}${courseId.toLowerCase()}`);
+    const cleanId = sanitizeCourseId(courseId);
+    const raw = localStorage.getItem(`${STATIC_USER_STATE_PREFIX}${cleanId}`);
     return raw ? (JSON.parse(raw) as Record<string, UserQuestionData>) : {};
   } catch {
     return {};
   }
 }
 
-function saveStaticUserQuestion(courseId: string, questionId: string, patch: UserQuestionData) {
+/** Persist the full per-question study map for one course into browser localStorage. */
+export function saveStaticUserState(courseId: string, questions: Record<string, UserQuestionData>): void {
+  if (typeof window === "undefined") return;
+  const cleanId = sanitizeCourseId(courseId);
+  if (!cleanId) return;
+  localStorage.setItem(`${STATIC_USER_STATE_PREFIX}${cleanId}`, JSON.stringify(questions));
+}
+
+/** Collect all course study states stored in browser localStorage. */
+export function getAllStaticUserStates(): Record<string, CourseUserState> {
+  const result: Record<string, CourseUserState> = {};
+  if (typeof window === "undefined") return result;
+
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(STATIC_USER_STATE_PREFIX)) continue;
+    const cleanId = sanitizeCourseId(key.slice(STATIC_USER_STATE_PREFIX.length));
+    if (!cleanId) continue;
+
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const questions = JSON.parse(raw) as Record<string, UserQuestionData>;
+      if (!questions || typeof questions !== "object" || Object.keys(questions).length === 0) {
+        continue;
+      }
+      let latest = "";
+      for (const q of Object.values(questions)) {
+        if (q?.updatedAt && q.updatedAt > latest) latest = q.updatedAt;
+      }
+      result[cleanId] = {
+        courseId: cleanId,
+        lastActive: latest || new Date().toISOString(),
+        questions
+      };
+    } catch {
+      // Ignore malformed entry
+    }
+  }
+
+  return result;
+}
+
+/** Build a portable FullBackupPayload from browser localStorage study states. */
+export function exportStaticBackupPayload(activeCourse?: string): FullBackupPayload {
+  return {
+    app: "course-noting",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    activeCourse: activeCourse ? sanitizeCourseId(activeCourse) : undefined,
+    courses: getAllStaticUserStates()
+  };
+}
+
+/** Build a CNBACKUP:v1:... string from browser localStorage study states. */
+export function exportStaticBackupString(activeCourse?: string): string {
+  return formatBackupString(exportStaticBackupPayload(activeCourse));
+}
+
+/** Restore a FullBackupPayload into browser localStorage under cn_study_state_<courseId>. */
+export function importStaticBackupPayload(
+  payload: FullBackupPayload,
+  mode: "merge" | "replace" = "merge"
+): { restoredCourses: number; restoredQuestions: number; activeCourse?: string } {
+  if (typeof window === "undefined") {
+    return { restoredCourses: 0, restoredQuestions: 0 };
+  }
+
+  if (mode === "replace") {
+    resetStaticUserStates();
+  }
+
+  let restoredCourses = 0;
+  let restoredQuestions = 0;
+
+  for (const [courseId, courseData] of Object.entries(payload.courses || {})) {
+    const cleanId = sanitizeCourseId(courseData?.courseId || courseId);
+    if (!cleanId) continue;
+
+    const incoming = courseData?.questions || {};
+    const nextQuestions =
+      mode === "replace"
+        ? incoming
+        : mergeCourseQuestions(getStaticUserState(cleanId), incoming);
+
+    saveStaticUserState(cleanId, nextQuestions);
+    restoredCourses += 1;
+    restoredQuestions += Object.keys(nextQuestions).length;
+  }
+
+  return {
+    restoredCourses,
+    restoredQuestions,
+    activeCourse: payload.activeCourse
+  };
+}
+
+/** Clear static browser study states for either one course or all courses. */
+export function resetStaticUserStates(courseId?: string): void {
+  if (typeof window === "undefined") return;
+  const cleanId = courseId ? sanitizeCourseId(courseId) : "";
+  const toRemove: string[] = [];
+
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+
+    if (cleanId) {
+      if (
+        key === `${STATIC_USER_STATE_PREFIX}${cleanId}` ||
+        key.startsWith(`cn_progress_${cleanId}_`) ||
+        key.startsWith(`cn_user_q_${cleanId}_`)
+      ) {
+        toRemove.push(key);
+      }
+    } else if (
+      key.startsWith(STATIC_USER_STATE_PREFIX) ||
+      LEGACY_USER_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      toRemove.push(key);
+    }
+  }
+
+  toRemove.forEach((key) => localStorage.removeItem(key));
+}
+
+/** Save or patch a single question's study state in browser localStorage. */
+export function saveStaticUserQuestion(courseId: string, questionId: string, patch: UserQuestionData) {
   if (typeof window === "undefined") return;
   try {
-    const cleanId = courseId.toLowerCase();
+    const cleanId = sanitizeCourseId(courseId);
     const existing = getStaticUserState(cleanId);
     existing[questionId] = {
       ...(existing[questionId] || {}),

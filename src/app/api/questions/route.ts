@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { getAllQuestions } from "@/lib/file-service";
+import { getAllQuestions, getAllQuestionsFull } from "@/lib/file-service";
 
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const courseId = searchParams.get("course") || "sample1001";
-    const questions = await getAllQuestions(courseId);
+    const full = searchParams.get("full") === "true" || searchParams.get("full") === "1";
+    const questions = full ? await getAllQuestionsFull(courseId) : await getAllQuestions(courseId);
     return NextResponse.json(questions);
   } catch (err) {
     console.error("Failed to fetch questions:", err);

@@ -1,6 +1,12 @@
 import fs from "fs/promises";
 import path from "path";
-import { CourseUserState, FullBackupPayload, QuestionStatus, UserQuestionData } from "./types";
+import { CourseUserState, FullBackupPayload, UserQuestionData } from "./types";
+import {
+  formatBackupString,
+  mergeCourseQuestions,
+  parseBackupPayload,
+  sanitizeCourseId
+} from "./backup-format";
 
 const USER_DATA_DIR = path.join(process.cwd(), "userdata");
 
@@ -99,9 +105,11 @@ export async function getAllUserStates(): Promise<Record<string, CourseUserState
   try {
     const entries = await fs.readdir(USER_DATA_DIR, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || entry.name === "uploads") continue;
       const state = await getUserCourseState(entry.name);
-      result[entry.name] = state;
+      if (Object.keys(state.questions).length > 0) {
+        result[entry.name] = state;
+      }
     }
   } catch (err) {
     console.error("Error reading all user states:", err);
@@ -123,35 +131,11 @@ export async function exportBackupData(activeCourse?: string): Promise<FullBacku
 
 export async function exportBackupString(activeCourse?: string): Promise<string> {
   const payload = await exportBackupData(activeCourse);
-  const jsonStr = JSON.stringify(payload);
-  const base64Str = Buffer.from(jsonStr, "utf-8").toString("base64");
-  return `CNBACKUP:v1:${base64Str}`;
+  return formatBackupString(payload);
 }
 
 export function parseBackupString(raw: string): FullBackupPayload {
-  const trimmed = raw.trim();
-
-  // 1. Check if CNBACKUP:v1: prefixed base64
-  if (trimmed.startsWith("CNBACKUP:v1:")) {
-    const b64 = trimmed.substring("CNBACKUP:v1:".length);
-    const jsonStr = Buffer.from(b64, "base64").toString("utf-8");
-    return JSON.parse(jsonStr);
-  }
-
-  // 2. Check if raw JSON object
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    return JSON.parse(trimmed);
-  }
-
-  // 3. Try generic base64 fallback
-  try {
-    const jsonStr = Buffer.from(trimmed, "base64").toString("utf-8");
-    if (jsonStr.startsWith("{") && jsonStr.endsWith("}")) {
-      return JSON.parse(jsonStr);
-    }
-  } catch {}
-
-  throw new Error("Invalid save string format. Must be a CNBACKUP string or valid JSON backup.");
+  return parseBackupPayload(raw);
 }
 
 export async function importBackupPayload(
@@ -162,11 +146,17 @@ export async function importBackupPayload(
     throw new Error("Invalid backup payload structure.");
   }
 
+  if (mode === "replace") {
+    await resetAllUserData();
+  }
+
   let restoredCourses = 0;
   let restoredQuestions = 0;
 
   for (const [courseId, courseData] of Object.entries(payload.courses)) {
-    const cleanId = courseId.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const cleanId = sanitizeCourseId(courseData?.courseId || courseId);
+    if (!cleanId) continue;
+
     let stateToSave: CourseUserState;
 
     if (mode === "replace") {
@@ -176,15 +166,11 @@ export async function importBackupPayload(
         questions: courseData.questions || {}
       };
     } else {
-      // Merge mode
       const existing = await getUserCourseState(cleanId);
       stateToSave = {
         courseId: cleanId,
         lastActive: new Date().toISOString(),
-        questions: {
-          ...existing.questions,
-          ...(courseData.questions || {})
-        }
+        questions: mergeCourseQuestions(existing.questions, courseData.questions || {})
       };
     }
 
@@ -198,14 +184,21 @@ export async function importBackupPayload(
   return { restoredCourses, restoredQuestions, activeCourse: payload.activeCourse };
 }
 
-export async function resetAllUserData(): Promise<boolean> {
+export async function resetAllUserData(courseId?: string): Promise<boolean> {
   try {
     await ensureUserDataDir();
-    const entries = await fs.readdir(USER_DATA_DIR, { withFileTypes: true });
+    if (courseId) {
+      const cleanId = sanitizeCourseId(courseId);
+      if (!cleanId || cleanId === "uploads") return false;
+      const targetPath = path.join(/*turbopackIgnore: true*/ USER_DATA_DIR, cleanId);
+      await fs.rm(targetPath, { recursive: true, force: true });
+      return true;
+    }
 
+    const entries = await fs.readdir(USER_DATA_DIR, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === "README.md" || entry.name === ".gitkeep") continue;
-      const targetPath = path.join(USER_DATA_DIR, entry.name);
+      if (entry.name === "README.md" || entry.name === ".gitkeep" || entry.name === "uploads") continue;
+      const targetPath = path.join(/*turbopackIgnore: true*/ USER_DATA_DIR, entry.name);
       await fs.rm(targetPath, { recursive: true, force: true });
     }
     return true;

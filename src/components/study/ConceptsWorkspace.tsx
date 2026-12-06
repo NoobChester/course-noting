@@ -32,12 +32,13 @@ export function ConceptsWorkspace() {
   const querySlug = searchParams.get("slug");
 
   const [eventCourseId, setEventCourseId] = useState<string>("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const courseId = useMemo(
     () => resolveCourseId(queryCourse || eventCourseId || null),
     [queryCourse, eventCourseId]
   );
 
-  const bundleKey = `${courseId}:${isLocal}`;
+  const bundleKey = `${courseId}:${isLocal}:${reloadNonce}`;
   const [loadedKey, setLoadedKey] = useState<string>("");
   const [courseMeta, setCourseMeta] = useState<CourseMeta | null>(null);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -69,8 +70,15 @@ export function ConceptsWorkspace() {
         setSelectedWeek("");
       }
     };
+    const onUserdataChange = () => {
+      setReloadNonce((n) => n + 1);
+    };
     window.addEventListener("cn_active_course_change", onCourseChange);
-    return () => window.removeEventListener("cn_active_course_change", onCourseChange);
+    window.addEventListener("cn_userdata_changed", onUserdataChange);
+    return () => {
+      window.removeEventListener("cn_active_course_change", onCourseChange);
+      window.removeEventListener("cn_userdata_changed", onUserdataChange);
+    };
   }, []);
 
   // Load course bundle

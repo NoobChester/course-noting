@@ -13,11 +13,13 @@ import {
   HardDrive,
   Globe,
   BookOpen,
-  Layers
+  Layers,
+  Database
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import { getCourseCatalog, setActiveCourseId } from "@/lib/pack-loader";
 import { useRuntimeMode } from "@/lib/runtime-mode";
+import { SaveLoadModal, SaveLoadTab } from "./SaveLoadModal";
 
 const DEFAULT_COURSE: CourseMeta = {
   id: "sample1001",
@@ -35,6 +37,8 @@ export function Navbar() {
   const [activeCourse, setActiveCourse] = useState<CourseMeta>(DEFAULT_COURSE);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [saveLoadOpen, setSaveLoadOpen] = useState(false);
+  const [saveLoadTab, setSaveLoadTab] = useState<SaveLoadTab>("selective");
 
   const loadCourses = useCallback(async (preferredCourseId?: string) => {
     if (isChecking) return;
@@ -105,8 +109,23 @@ export function Navbar() {
       const detail = (e as CustomEvent<{ courseId?: string }>).detail;
       void loadCourses(detail?.courseId);
     };
+    const handleUserdataEvent = () => {
+      void loadCourses();
+    };
+    const handleOpenSaveLoad = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: SaveLoadTab }>).detail?.tab || "selective";
+      setSaveLoadTab(tab);
+      setSaveLoadOpen(true);
+      setMobileMenuOpen(false);
+    };
     window.addEventListener("cn_active_course_change", handleCourseEvent);
-    return () => window.removeEventListener("cn_active_course_change", handleCourseEvent);
+    window.addEventListener("cn_userdata_changed", handleUserdataEvent);
+    window.addEventListener("cn_open_save_load", handleOpenSaveLoad);
+    return () => {
+      window.removeEventListener("cn_active_course_change", handleCourseEvent);
+      window.removeEventListener("cn_userdata_changed", handleUserdataEvent);
+      window.removeEventListener("cn_open_save_load", handleOpenSaveLoad);
+    };
   }, [loadCourses]);
 
   const switchCourse = (c: CourseMeta) => {
@@ -244,6 +263,19 @@ export function Navbar() {
                   </Link>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveLoadTab("selective");
+                  setSaveLoadOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer ml-1"
+                title="Save, Load, Selective Share & Course Packs (.cnpack)"
+              >
+                <Database className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Save / Load</span>
+              </button>
             </nav>
           </div>
 
@@ -310,9 +342,31 @@ export function Navbar() {
                   </Link>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSaveLoadTab("selective");
+                  setSaveLoadOpen(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-zinc-200 hover:text-white bg-zinc-900/70 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer mt-2"
+              >
+                <Database className="w-4 h-4 text-indigo-400" />
+                <span>Save / Load &amp; Share</span>
+              </button>
             </div>
           </div>
         </div>
+      )}
+
+      {saveLoadOpen && (
+        <SaveLoadModal
+          key={`${activeCourse.id}:${saveLoadTab}`}
+          onClose={() => setSaveLoadOpen(false)}
+          activeCourseId={activeCourse.id}
+          initialTab={saveLoadTab}
+        />
       )}
     </>
   );

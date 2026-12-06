@@ -13,7 +13,8 @@ import {
   Link2,
   Lock,
   Globe,
-  Terminal
+  Terminal,
+  Database
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import {
@@ -100,6 +101,18 @@ export default function CoursesPage() {
       cancelled = true;
     };
   }, [fetchCoursesList, isChecking]);
+
+  useEffect(() => {
+    const refresh = () => {
+      void loadCourses();
+    };
+    window.addEventListener("cn_userdata_changed", refresh);
+    window.addEventListener("cn_active_course_change", refresh);
+    return () => {
+      window.removeEventListener("cn_userdata_changed", refresh);
+      window.removeEventListener("cn_active_course_change", refresh);
+    };
+  }, [loadCourses]);
 
   const handleSelectCourse = (course: CourseMeta) => {
     setActiveCourseId(course.id);
@@ -196,18 +209,33 @@ export default function CoursesPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={isStatic || isChecking}
-          onClick={() => setShowCreateForm((v) => !v)}
-          title={isStatic ? "Local Studio Required: creating local course folders requires npm run dev" : undefined}
-          className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:border disabled:border-zinc-700 text-white text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-indigo-600/25 disabled:shadow-none cursor-pointer disabled:cursor-not-allowed self-start sm:self-auto"
-        >
-          {isStatic ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Plus className="w-4 h-4" />}
-          <span>
-            {isStatic ? "New Course (Local Studio Required)" : showCreateForm ? "Close Form" : "New Course"}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("cn_open_save_load", { detail: { tab: "cnpack" } })
+              )
+            }
+            className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold transition flex items-center gap-2 cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-violet-400" />
+            <span>Import / Backup</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isStatic || isChecking}
+            onClick={() => setShowCreateForm((v) => !v)}
+            title={isStatic ? "Local Studio Required: creating local course folders requires npm run dev" : undefined}
+            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:border disabled:border-zinc-700 text-white text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-indigo-600/25 disabled:shadow-none cursor-pointer disabled:cursor-not-allowed"
+          >
+            {isStatic ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Plus className="w-4 h-4" />}
+            <span>
+              {isStatic ? "New Course (Local Studio Required)" : showCreateForm ? "Close Form" : "New Course"}
+            </span>
+          </button>
+        </div>
       </div>
 
       {isStatic && (

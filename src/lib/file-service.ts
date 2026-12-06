@@ -1,7 +1,16 @@
 import fs from "fs/promises";
 import path from "path";
 import matter from "gray-matter";
-import { Question, QuestionContent, QuestionMeta, Concept, ConceptMeta, CourseMeta } from "./types";
+import {
+  Question,
+  QuestionContent,
+  QuestionMeta,
+  Concept,
+  CourseMeta,
+  CourseUserState,
+  CourseLecturePack,
+  LectureNote
+} from "./types";
 import { getUserCourseState, saveUserQuestionData } from "./user-service";
 
 const COURSES_BASE_DIR = path.join(process.cwd(), "courses");
@@ -74,41 +83,86 @@ export async function getAllRegisteredCourses(): Promise<CourseMeta[]> {
   }
 }
 
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findMatchingFolder(baseDir: string, targetId: string): Promise<string | null> {
+  try {
+    const entries = await fs.readdir(baseDir);
+    for (const entry of entries) {
+      if (entry.toLowerCase().replace(/[^a-z0-9]/g, "") === targetId) {
+        return path.join(/*turbopackIgnore: true*/ baseDir, entry);
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export async function resolveCourseFolder(courseId?: string): Promise<string> {
   const targetId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exampleDir = path.join(process.cwd(), "courses.example");
 
-  try {
-    const entries = await fs.readdir(COURSES_BASE_DIR);
-    for (const entry of entries) {
-      if (entry.toLowerCase().replace(/[^a-z0-9]/g, "") === targetId) {
-        return path.join(COURSES_BASE_DIR, entry);
-      }
-    }
-  } catch {}
+  const localMatch = await findMatchingFolder(COURSES_BASE_DIR, targetId);
+  if (localMatch && (await pathExists(path.join(/*turbopackIgnore: true*/ localMatch, "course.json")))) {
+    return localMatch;
+  }
 
-  // Check courses.example
-  try {
-    const exampleDir = path.join(process.cwd(), "courses.example");
-    const entries = await fs.readdir(exampleDir);
-    for (const entry of entries) {
-      if (entry.toLowerCase().replace(/[^a-z0-9]/g, "") === targetId) {
-        return path.join(exampleDir, entry);
-      }
-    }
-  } catch {}
+  const exampleMatch = await findMatchingFolder(exampleDir, targetId);
+  if (exampleMatch) {
+    return exampleMatch;
+  }
 
-  // Default fallback
-  return path.join(process.cwd(), "courses.example", "SAMPLE1001");
+  if (localMatch) {
+    return localMatch;
+  }
+
+  return path.join(exampleDir, "SAMPLE1001");
+}
+
+async function resolveCourseSubdir(courseId: string | undefined, subdir: string): Promise<string> {
+  const targetId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const localMatch = await findMatchingFolder(COURSES_BASE_DIR, targetId);
+  if (localMatch && (await pathExists(path.join(/*turbopackIgnore: true*/ localMatch, subdir)))) {
+    return path.join(/*turbopackIgnore: true*/ localMatch, subdir);
+  }
+
+  const exampleMatch = await findMatchingFolder(path.join(process.cwd(), "courses.example"), targetId);
+  if (exampleMatch && (await pathExists(path.join(/*turbopackIgnore: true*/ exampleMatch, subdir)))) {
+    return path.join(/*turbopackIgnore: true*/ exampleMatch, subdir);
+  }
+
+  const courseFolder = await resolveCourseFolder(courseId);
+  return path.join(/*turbopackIgnore: true*/ courseFolder, subdir);
 }
 
 export async function resolveQuestionsDir(courseId?: string): Promise<string> {
-  const courseFolder = await resolveCourseFolder(courseId);
-  return path.join(courseFolder, "questions");
+  return resolveCourseSubdir(courseId, "questions");
 }
 
 export async function resolveConceptsDir(courseId?: string): Promise<string> {
-  const courseFolder = await resolveCourseFolder(courseId);
-  return path.join(courseFolder, "concepts");
+  return resolveCourseSubdir(courseId, "concepts");
+}
+
+export async function resolveLecturesDir(courseId?: string): Promise<string> {
+  return resolveCourseSubdir(courseId, "lectures");
+}
+
+export async function getCourseMeta(courseId?: string): Promise<CourseMeta | null> {
+  const cleanId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
+  try {
+    const folder = await resolveCourseFolder(cleanId);
+    const raw = await fs.readFile(path.join(/*turbopackIgnore: true*/ folder, "course.json"), "utf-8");
+    const data = JSON.parse(raw) as CourseMeta;
+    return { ...data, id: data.id || cleanId };
+  } catch {
+    return null;
+  }
 }
 
 export function parseQuestionSections(body: string): QuestionContent {
@@ -156,6 +210,64 @@ ${content.official.trim()}
 `;
 }
 
+function buildQuestionMeta(
+  data: Record<string, unknown>,
+  fallbackId: string,
+  userState?: CourseUserState
+): QuestionMeta {
+  const qId = (typeof data.id === "string" && data.id) || fallbackId;
+  const userData = userState?.questions[qId];
+
+  return {
+    id: qId,
+    number: typeof data.number === "number" ? data.number : 0,
+    title: typeof data.title === "string" ? data.title : "Untitled Question",
+    week: typeof data.week === "number" ? data.week : 0,
+    topic: typeof data.topic === "string" ? data.topic : "General",
+    difficulty: typeof data.difficulty === "number" ? data.difficulty : 2,
+    isDifficult: Boolean(data.isDifficult),
+    isNonExaminable: Boolean(data.isNonExaminable),
+    status: (userData?.status || data.status || "Unattempted") as QuestionMeta["status"],
+    concepts: Array.isArray(data.concepts) ? (data.concepts as string[]) : [],
+    source: typeof data.source === "string" ? data.source : "",
+    snipUrl: userData?.snipUrl || (typeof data.snipUrl === "string" ? data.snipUrl : ""),
+    starred: userData?.starred !== undefined ? Boolean(userData.starred) : Boolean(data.starred),
+    sm2: userData?.sm2,
+    createdAt: typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString(),
+    updatedAt:
+      userData?.updatedAt ||
+      (typeof data.updatedAt === "string" ? data.updatedAt : new Date().toISOString())
+  };
+}
+
+function buildFullQuestion(
+  data: Record<string, unknown>,
+  content: string,
+  fallbackId: string,
+  userState?: CourseUserState
+): Question {
+  const meta = buildQuestionMeta(data, fallbackId, userState);
+  const parsedContent = parseQuestionSections(content);
+  const userData = userState?.questions[meta.id];
+
+  if (userData) {
+    if (userData.solution !== undefined) {
+      parsedContent.solution = userData.solution;
+    }
+    if (userData.hints !== undefined && userData.hints.trim()) {
+      parsedContent.hints = userData.hints;
+    }
+  }
+
+  return {
+    ...meta,
+    canvasData: userData?.canvasData,
+    lastProofReview: userData?.lastProofReview,
+    content: parsedContent,
+    rawBody: content
+  };
+}
+
 export async function getAllQuestions(courseId?: string): Promise<QuestionMeta[]> {
   try {
     const cleanCourseId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -163,36 +275,14 @@ export async function getAllQuestions(courseId?: string): Promise<QuestionMeta[]
     const files = await fs.readdir(dir);
     const questions: QuestionMeta[] = [];
 
-    // Load dedicated user progress (overlay)
     const userState = await getUserCourseState(cleanCourseId);
 
     for (const file of files) {
       if (!file.endsWith(".md")) continue;
-      const filePath = path.join(dir, file);
+      const filePath = path.join(/*turbopackIgnore: true*/ dir, file);
       const fileContent = await fs.readFile(filePath, "utf-8");
       const { data } = matter(fileContent);
-
-      const qId = data.id || file.replace(/\.md$/, "");
-      const userData = userState.questions[qId];
-
-      questions.push({
-        id: qId,
-        number: data.number || 0,
-        title: data.title || "Untitled Question",
-        week: typeof data.week === "number" ? data.week : 0,
-        topic: data.topic || "General",
-        difficulty: data.difficulty || 2,
-        isDifficult: Boolean(data.isDifficult),
-        isNonExaminable: Boolean(data.isNonExaminable),
-        status: userData?.status || data.status || "Unattempted",
-        concepts: Array.isArray(data.concepts) ? data.concepts : [],
-        source: data.source || "",
-        snipUrl: userData?.snipUrl || data.snipUrl || "",
-        starred: userData?.starred !== undefined ? Boolean(userData.starred) : Boolean(data.starred),
-        sm2: userData?.sm2,
-        createdAt: data.createdAt || new Date().toISOString(),
-        updatedAt: userData?.updatedAt || data.updatedAt || new Date().toISOString()
-      });
+      questions.push(buildQuestionMeta(data, file.replace(/\.md$/, ""), userState));
     }
 
     return questions.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
@@ -202,50 +292,43 @@ export async function getAllQuestions(courseId?: string): Promise<QuestionMeta[]
   }
 }
 
+export async function getAllQuestionsFull(
+  courseId?: string,
+  options?: { includeUserOverlay?: boolean }
+): Promise<Question[]> {
+  try {
+    const cleanCourseId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const dir = await resolveQuestionsDir(cleanCourseId);
+    const files = await fs.readdir(dir);
+    const questions: Question[] = [];
+
+    const includeOverlay = options?.includeUserOverlay !== false;
+    const userState = includeOverlay ? await getUserCourseState(cleanCourseId) : undefined;
+
+    for (const file of files) {
+      if (!file.endsWith(".md")) continue;
+      const filePath = path.join(/*turbopackIgnore: true*/ dir, file);
+      const fileContent = await fs.readFile(filePath, "utf-8");
+      const { data, content } = matter(fileContent);
+      questions.push(buildFullQuestion(data, content, file.replace(/\.md$/, ""), userState));
+    }
+
+    return questions.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+  } catch (err) {
+    console.error("Error reading full questions:", err);
+    return [];
+  }
+}
+
 export async function getQuestionById(id: string, courseId?: string): Promise<Question | null> {
   try {
     const cleanCourseId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
     const dir = await resolveQuestionsDir(cleanCourseId);
-    const filePath = path.join(dir, `${id}.md`);
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, `${id}.md`);
     const fileContent = await fs.readFile(filePath, "utf-8");
     const { data, content } = matter(fileContent);
-    const parsedContent = parseQuestionSections(content);
-
-    // Overlay personal student progress from dedicated userdata/
     const userState = await getUserCourseState(cleanCourseId);
-    const userData = userState.questions[id];
-
-    if (userData) {
-      if (userData.solution !== undefined) {
-        parsedContent.solution = userData.solution;
-      }
-      if (userData.hints !== undefined && userData.hints.trim()) {
-        parsedContent.hints = userData.hints;
-      }
-    }
-
-    return {
-      id: data.id || id,
-      number: data.number || 0,
-      title: data.title || "Untitled Question",
-      week: typeof data.week === "number" ? data.week : 0,
-      topic: data.topic || "General",
-      difficulty: data.difficulty || 2,
-      isDifficult: Boolean(data.isDifficult),
-      isNonExaminable: Boolean(data.isNonExaminable),
-      status: userData?.status || data.status || "Unattempted",
-      concepts: Array.isArray(data.concepts) ? data.concepts : [],
-      source: data.source || "",
-      snipUrl: userData?.snipUrl || data.snipUrl || "",
-      starred: userData?.starred !== undefined ? Boolean(userData.starred) : Boolean(data.starred),
-      sm2: userData?.sm2,
-      canvasData: userData?.canvasData,
-      lastProofReview: userData?.lastProofReview,
-      createdAt: data.createdAt || new Date().toISOString(),
-      updatedAt: userData?.updatedAt || data.updatedAt || new Date().toISOString(),
-      content: parsedContent,
-      rawBody: content
-    };
+    return buildFullQuestion(data, content, id, userState);
   } catch (err) {
     console.error(`Error reading question ${id}:`, err);
     return null;
@@ -371,5 +454,85 @@ export async function getConceptBySlug(slug: string, courseId?: string): Promise
   } catch (err) {
     console.error(`Error reading concept ${slug}:`, err);
     return null;
+  }
+}
+
+export async function createOrUpdateConcept(concept: Concept, courseId?: string): Promise<boolean> {
+  try {
+    const dir = await resolveConceptsDir(courseId);
+    await fs.mkdir(dir, { recursive: true });
+    const safeSlug = concept.slug.replace(/[^a-zA-Z0-9_-]/g, "") || "concept";
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, `${safeSlug}.md`);
+    const frontmatterData = {
+      slug: safeSlug,
+      title: concept.title,
+      week: concept.week,
+      category: concept.category || "General",
+      summary: concept.summary || "",
+      prerequisites: Array.isArray(concept.prerequisites) ? concept.prerequisites : []
+    };
+    const fileContent = matter.stringify(concept.content || "", frontmatterData);
+    await fs.writeFile(filePath, fileContent, "utf-8");
+    return true;
+  } catch (err) {
+    console.error(`Error writing concept ${concept.slug}:`, err);
+    return false;
+  }
+}
+
+export async function getAllLectures(courseId?: string): Promise<LectureNote[]> {
+  const cleanId = (courseId || "sample1001").toLowerCase().replace(/[^a-z0-9]/g, "");
+  try {
+    const dir = await resolveLecturesDir(cleanId);
+    const files = await fs.readdir(dir);
+    const lectures: LectureNote[] = [];
+
+    for (const file of files) {
+      if (!file.endsWith(".md")) continue;
+      const filePath = path.join(/*turbopackIgnore: true*/ dir, file);
+      const raw = await fs.readFile(filePath, "utf-8");
+      const { data, content } = matter(raw);
+      const lecId = (typeof data.id === "string" && data.id) || file.replace(/\.md$/, "");
+
+      lectures.push({
+        id: lecId,
+        week: typeof data.week === "number" ? data.week : 0,
+        lectureNumber: typeof data.lectureNumber === "number" ? data.lectureNumber : undefined,
+        title: typeof data.title === "string" ? data.title : lecId,
+        date: typeof data.date === "string" ? data.date : "",
+        echo360Url: typeof data.echo360Url === "string" ? data.echo360Url : "",
+        topics: Array.isArray(data.topics) ? data.topics : [],
+        sourceSlides: typeof data.sourceSlides === "string" ? data.sourceSlides : "",
+        sourceTranscript: typeof data.sourceTranscript === "string" ? data.sourceTranscript : "",
+        sourceAudio: typeof data.sourceAudio === "string" ? data.sourceAudio : "",
+        linkedConcepts: Array.isArray(data.linkedConcepts) ? data.linkedConcepts : [],
+        linkedQuestions: Array.isArray(data.linkedQuestions) ? data.linkedQuestions : [],
+        insights: Array.isArray(data.insights) ? data.insights : [],
+        questionHints: Array.isArray(data.questionHints) ? data.questionHints : [],
+        createdAt: typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString(),
+        updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : new Date().toISOString(),
+        content
+      });
+    }
+
+    if (lectures.length > 0) {
+      return lectures.sort((a, b) => a.week - b.week || (a.lectureNumber || 0) - (b.lectureNumber || 0));
+    }
+  } catch {
+    // Fallback to public/data/<id>_lectures.json
+  }
+
+  try {
+    const lecJsonPath = path.join(
+      /*turbopackIgnore: true*/ process.cwd(),
+      "public",
+      "data",
+      `${cleanId}_lectures.json`
+    );
+    const raw = await fs.readFile(lecJsonPath, "utf-8");
+    const parsed = JSON.parse(raw) as CourseLecturePack;
+    return Array.isArray(parsed.lectures) ? parsed.lectures : [];
+  } catch {
+    return [];
   }
 }

@@ -159,6 +159,14 @@ export interface FullBackupPayload {
   courses: Record<string, CourseUserState>;
 }
 
+export interface BackupStats {
+  totalCourses: number;
+  totalQuestionsWithData: number;
+  totalMastered: number;
+  totalStarred: number;
+  totalWithSolutions: number;
+}
+
 export type AIProvider = "antigravity" | "gemini" | "openai" | "anthropic" | "ollama";
 
 export interface AISettings {
@@ -298,6 +306,14 @@ export interface SelectiveExportOptions {
 
 export type ExportFormat = "json" | "markdown" | "string";
 
+export type ImportPackKind =
+  | "full_backup"
+  | "shared_pack"
+  | "base_pack"
+  | "lecture_pack"
+  | "cnpack"
+  | "legacy_kv";
+
 export interface ExportedPackSummary {
   courseCode: string;
   courseName: string;
@@ -307,10 +323,14 @@ export interface ExportedPackSummary {
   lectureCount: number;
   insightCount: number;
   writtenSolutionCount: number;
+  masteredCount?: number;
+  starredCount?: number;
+  workspaceFileCount?: number;
   hasCanvasDrawings: boolean;
   hasPrivateMetrics: boolean;
   exportedAt?: string;
   formatType: "pack_json" | "save_string" | "markdown" | "unknown";
+  kind?: ImportPackKind;
 }
 
 
