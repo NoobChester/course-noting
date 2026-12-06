@@ -13,7 +13,10 @@ function extractMediaIdFromFilename(filename: string): string {
 }
 
 function countTimestampCues(text: string): number {
-  return text.split(/\r?\n/).filter((line) => line.includes("[")).length;
+  const lines = text.split(/\r?\n/);
+  const tsCount = lines.filter((line) => line.includes("[")).length;
+  if (tsCount > 0) return tsCount;
+  return lines.filter((line) => line.trim().length > 0).length;
 }
 
 export async function GET(req: NextRequest) {

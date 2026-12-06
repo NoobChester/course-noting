@@ -281,49 +281,495 @@ function extractMediaId(htmlOrUrl: string): string | null {
   return null;
 }
 
-function parseEcho360Transcript(json: any): { lines: string[]; fullText: string; cueCount: number } {
-  let cues: any[] = [];
-  function findCues(obj: any) {
-    if (!obj) return;
-    if (Array.isArray(obj)) {
-      for (const item of obj) findCues(item);
-    } else if (typeof obj === "object") {
-      if (Array.isArray(obj.cues)) {
-        cues = obj.cues;
-        return;
+function countTranscriptLines(text: string): number {
+  const lines = (text || "").split(/\r?\n/);
+  const tsCount = lines.filter((ln) => ln.includes("[")).length;
+  if (tsCount > 0) return tsCount;
+  return lines.filter((ln) => ln.trim().length > 0).length;
+}
+
+function formatTimestampSeconds(totalSecRaw: number): string {
+  const totalSec = Math.max(0, Math.floor(totalSecRaw));
+  const hrs = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+  const secs = String(totalSec % 60).padStart(2, "0");
+  return `[${hrs}:${mins}:${secs}]`;
+}
+
+function stripHtmlAndVttTags(raw: string): string {
+  return raw
+    .replace(/<\/?(?:v|c|lang|ruby|rt|b|i|u)[^>]*>/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseCueTimestamp(cue: Record<string, unknown>): string {
+  const candidateKeys = ["startMs", "startTimeMs", "start", "startTime", "from", "begin"] as const;
+  for (const key of candidateKeys) {
+    const val = cue[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      const isMs = key.endsWith("Ms") || val > 10000;
+      const secs = isMs ? val / 1000 : val;
+      return `${formatTimestampSeconds(secs)} `;
+    }
+    if (typeof val === "string" && val.trim()) {
+      const s = val.trim();
+      const hms = s.match(/^(\d{1,2}):(\d{2}):(\d{2})(?:[.,]\d+)?$/);
+      if (hms) {
+        return `[${hms[1].padStart(2, "0")}:${hms[2]}:${hms[3]}] `;
       }
-      for (const val of Object.values(obj)) {
-        findCues(val);
-        if (cues.length > 0) return;
+      const ms = s.match(/^(\d{1,2}):(\d{2})(?:[.,]\d+)?$/);
+      if (ms) {
+        return `[00:${ms[1].padStart(2, "0")}:${ms[2]}] `;
+      }
+      const num = Number(s);
+      if (Number.isFinite(num)) {
+        const isMs = key.endsWith("Ms") || num > 10000;
+        return `${formatTimestampSeconds(isMs ? num / 1000 : num)} `;
       }
     }
   }
+  return "";
+}
+
+function parseEcho360Transcript(json: unknown): { lines: string[]; fullText: string; cueCount: number } {
+  let cues: Record<string, unknown>[] = [];
+  const visited = new Set<unknown>();
+  const cueKeys = ["cues", "transcriptCues", "captions", "entries", "segments"];
+
+  function findCues(obj: unknown, depth: number = 0) {
+    if (!obj || depth > 12 || cues.length > 0) return;
+    if (typeof obj === "string") {
+      const trimmed = obj.trim();
+      if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && trimmed.length > 2) {
+        try {
+          findCues(JSON.parse(trimmed), depth + 1);
+        } catch {}
+      }
+      return;
+    }
+    if (typeof obj !== "object") return;
+    if (visited.has(obj)) return;
+    visited.add(obj);
+
+    if (Array.isArray(obj)) {
+      if (
+        obj.length > 0 &&
+        typeof obj[0] === "object" &&
+        obj[0] !== null &&
+        ("content" in obj[0] || "text" in obj[0] || "cueText" in obj[0] || "caption" in obj[0] || "words" in obj[0])
+      ) {
+        cues = obj.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"));
+        return;
+      }
+      for (const item of obj) {
+        findCues(item, depth + 1);
+        if (cues.length > 0) return;
+      }
+      return;
+    }
+
+    const rec = obj as Record<string, unknown>;
+    for (const k of cueKeys) {
+      const arr = rec[k];
+      if (Array.isArray(arr) && arr.length > 0) {
+        cues = arr.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"));
+        return;
+      }
+    }
+
+    for (const val of Object.values(rec)) {
+      findCues(val, depth + 1);
+      if (cues.length > 0) return;
+    }
+  }
+
   findCues(json);
 
   const formattedLines: string[] = [];
   let prevText = "";
 
   for (const cue of cues) {
-    const rawContent = (cue.content || cue.text || "").trim();
-    if (!rawContent || rawContent.toLowerCase() === prevText.toLowerCase()) continue;
-
-    let timestampPrefix = "";
-    if (typeof cue.start === "number") {
-      const totalSec = Math.floor(cue.start > 10000 ? cue.start / 1000 : cue.start);
-      const hrs = String(Math.floor(totalSec / 3600)).padStart(2, "0");
-      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
-      const secs = String(totalSec % 60).padStart(2, "0");
-      timestampPrefix = `[${hrs}:${mins}:${secs}] `;
+    let rawContent = String(cue.content ?? cue.text ?? cue.cueText ?? cue.caption ?? "");
+    if (!rawContent.trim() && Array.isArray(cue.words)) {
+      rawContent = cue.words
+        .map((w) =>
+          w && typeof w === "object"
+            ? String((w as Record<string, unknown>).text ?? (w as Record<string, unknown>).word ?? (w as Record<string, unknown>).content ?? "")
+            : ""
+        )
+        .filter(Boolean)
+        .join(" ");
     }
 
-    formattedLines.push(`${timestampPrefix}${rawContent}`);
-    prevText = rawContent;
+    const cleanedContent = stripHtmlAndVttTags(rawContent);
+    if (!cleanedContent || cleanedContent.toLowerCase() === prevText.toLowerCase()) continue;
+
+    const timestampPrefix = parseCueTimestamp(cue);
+    formattedLines.push(`${timestampPrefix}${cleanedContent}`);
+    prevText = cleanedContent;
   }
 
   return {
     lines: formattedLines,
     fullText: formattedLines.join("\n"),
     cueCount: formattedLines.length
+  };
+}
+
+function parseWebVttTranscript(vttText: string): { lines: string[]; fullText: string; cueCount: number } {
+  if (!vttText || !vttText.trim()) {
+    return { lines: [], fullText: "", cueCount: 0 };
+  }
+  const trimmedHead = vttText.trim().slice(0, 500);
+  if (/^\s*<!DOCTYPE|^\s*<html|<form[^>]+(?:login|saml|signin)|SAMLRequest/i.test(trimmedHead)) {
+    return { lines: [], fullText: "", cueCount: 0 };
+  }
+
+  const rawLines = vttText.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const formattedLines: string[] = [];
+  let prevText = "";
+  let currentTs = "";
+  let cueBuffer: string[] = [];
+  let skippingBlock = false;
+
+  const flushCue = () => {
+    if (cueBuffer.length === 0) {
+      currentTs = "";
+      return;
+    }
+    const joined = stripHtmlAndVttTags(cueBuffer.join(" "));
+    cueBuffer = [];
+    if (joined && joined.toLowerCase() !== prevText.toLowerCase()) {
+      formattedLines.push(`${currentTs}${joined}`);
+      prevText = joined;
+    }
+    currentTs = "";
+  };
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line) {
+      skippingBlock = false;
+      flushCue();
+      continue;
+    }
+    if (skippingBlock) continue;
+
+    if (/^(?:WEBVTT|Kind:|Language:)/i.test(line)) continue;
+    if (/^(?:NOTE|STYLE|REGION)\b/i.test(line)) {
+      flushCue();
+      skippingBlock = true;
+      continue;
+    }
+
+    const arrowHms = line.match(/^(\d{1,2}):(\d{2}):(\d{2})(?:[.,]\d+)?\s*-->/);
+    if (arrowHms) {
+      flushCue();
+      currentTs = `[${arrowHms[1].padStart(2, "0")}:${arrowHms[2]}:${arrowHms[3]}] `;
+      continue;
+    }
+
+    const arrowMs = line.match(/^(\d{1,2}):(\d{2})(?:[.,]\d+)?\s*-->/);
+    if (arrowMs) {
+      flushCue();
+      currentTs = `[00:${arrowMs[1].padStart(2, "0")}:${arrowMs[2]}] `;
+      continue;
+    }
+
+    // Bare cue index line before timing arrow
+    if (!currentTs && /^\d+$/.test(line)) {
+      continue;
+    }
+
+    cueBuffer.push(line);
+  }
+  flushCue();
+
+  return {
+    lines: formattedLines,
+    fullText: formattedLines.join("\n"),
+    cueCount: formattedLines.length
+  };
+}
+
+function parsePlainTextTranscript(txt: string): { lines: string[]; fullText: string; cueCount: number } {
+  const trimmed = (txt || "").trim();
+  if (!trimmed) return { lines: [], fullText: "", cueCount: 0 };
+  if (/^\s*<!DOCTYPE|^\s*<html|<form[^>]+(?:login|saml|signin)|SAMLRequest/i.test(trimmed.slice(0, 600))) {
+    return { lines: [], fullText: "", cueCount: 0 };
+  }
+  if (trimmed.startsWith("{") && /"(?:error|status|message)"/i.test(trimmed.slice(0, 200))) {
+    return { lines: [], fullText: "", cueCount: 0 };
+  }
+
+  const lines: string[] = [];
+  let prev = "";
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const cleaned = stripHtmlAndVttTags(rawLine);
+    if (!cleaned || cleaned.toLowerCase() === prev.toLowerCase()) continue;
+    lines.push(cleaned);
+    prev = cleaned;
+  }
+
+  return {
+    lines,
+    fullText: lines.join("\n"),
+    cueCount: lines.length
+  };
+}
+
+function extractVttUrlFromPayload(rawOrObj: unknown, echoHost: string): string | null {
+  if (!rawOrObj) return null;
+  const candidates: { url: string; priority: number }[] = [];
+  const visited = new Set<unknown>();
+
+  const toFull = (rawUrl: string): string | null => {
+    const val = normalizeEscapedMediaText(rawUrl.trim());
+    if (!val || (!val.startsWith("http://") && !val.startsWith("https://") && !val.startsWith("/"))) {
+      return null;
+    }
+    return val.startsWith("/") ? `${echoHost}${val}` : val;
+  };
+
+  if (typeof rawOrObj === "string") {
+    const normalized = normalizeEscapedMediaText(rawOrObj);
+    const matches = normalized.match(/https?:\/\/[^"'\s\\<>]+?\.vtt(?:[?#][^"'\s\\<>]*)?/gi) || [];
+    for (const m of matches) {
+      candidates.push({ url: m, priority: /caption|transcript/i.test(m) ? 1 : 2 });
+    }
+    const relMatches = normalized.match(/\/[^"'\s\\<>]*?(?:transcript|caption)[^"'\s\\<>]*\.vtt(?:[?#][^"'\s\\<>]*)?/gi) || [];
+    for (const m of relMatches) {
+      candidates.push({ url: `${echoHost}${m}`, priority: 2 });
+    }
+    const trimmed = normalized.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        const nested = extractVttUrlFromPayload(parsed, echoHost);
+        if (nested) candidates.push({ url: nested, priority: 1 });
+      } catch {}
+    }
+  } else if (typeof rawOrObj === "object") {
+    const visit = (node: unknown, keyPath: string) => {
+      if (!node || visited.has(node)) return;
+      if (typeof node === "string") {
+        const full = toFull(node);
+        if (full && (/\.vtt(?:[?#]|$)/i.test(full) || /transcript-file/i.test(full))) {
+          const prio = /caption|transcript|vtt|subtitle/i.test(`${keyPath}:${full}`) ? 1 : 2;
+          candidates.push({ url: full, priority: prio });
+        }
+        return;
+      }
+      if (typeof node !== "object") return;
+      visited.add(node);
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, keyPath);
+      } else {
+        for (const [k, v] of Object.entries(node)) {
+          visit(v, keyPath ? `${keyPath}.${k}` : k);
+        }
+      }
+    };
+    visit(rawOrObj, "");
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates[0].url;
+}
+
+async function fetchEcho360Transcript(opts: {
+  echoHost: string;
+  lessonIds: string[];
+  mediaIds: string[];
+  directVttUrls?: string[];
+  activeCookie: string;
+}): Promise<{
+  transcriptText: string;
+  cueCount: number;
+  preview: string;
+  source: string | null;
+  mergedCookie: string;
+  authExpired: boolean;
+  diagnostics: string[];
+}> {
+  const { echoHost, lessonIds, mediaIds, directVttUrls = [], activeCookie } = opts;
+  const userAgent =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+  const cleanLessonIds = Array.from(
+    new Set(lessonIds.map((id) => id.trim()).filter(Boolean))
+  );
+  const cleanMediaIds = Array.from(
+    new Set(mediaIds.map((id) => id.trim()).filter((id) => Boolean(id) && !id.startsWith("G_")))
+  );
+  const cleanVttUrls = Array.from(
+    new Set(directVttUrls.map((u) => u.trim()).filter(Boolean))
+  );
+
+  type Candidate = { url: string; label: string; kind: "vtt" | "auto" | "txt" };
+  const candidates: Candidate[] = [];
+  const queuedUrls = new Set<string>();
+  const addCandidate = (url: string, label: string, kind: Candidate["kind"]) => {
+    if (!url || queuedUrls.has(url)) return;
+    queuedUrls.add(url);
+    candidates.push({ url, label, kind });
+  };
+
+  for (const vttUrl of cleanVttUrls) {
+    addCandidate(vttUrl, "direct-vtt", "vtt");
+  }
+
+  for (const lid of cleanLessonIds) {
+    for (const cid of cleanMediaIds) {
+      addCandidate(
+        `${echoHost}/api/ui/echoplayer/lessons/${encodeURIComponent(lid)}/medias/${encodeURIComponent(cid)}/transcript-file?format=vtt`,
+        "lesson-transcript-file-vtt",
+        "vtt"
+      );
+      addCandidate(
+        `${echoHost}/api/ui/echoplayer/lessons/${encodeURIComponent(lid)}/medias/${encodeURIComponent(cid)}/transcript`,
+        "lesson-echoplayer-transcript",
+        "auto"
+      );
+      addCandidate(
+        `${echoHost}/api/ui/echoplayer/lessons/${encodeURIComponent(lid)}/medias/${encodeURIComponent(cid)}/transcript-file?format=txt`,
+        "lesson-transcript-file-txt",
+        "txt"
+      );
+    }
+  }
+
+  for (const cid of cleanMediaIds) {
+    addCandidate(
+      `${echoHost}/api/ui/echoplayer/media/${encodeURIComponent(cid)}/transcript-file?format=vtt`,
+      "media-transcript-file-vtt",
+      "vtt"
+    );
+    addCandidate(
+      `${echoHost}/api/ui/echoplayer/media/${encodeURIComponent(cid)}/transcript`,
+      "media-echoplayer-transcript",
+      "auto"
+    );
+    addCandidate(
+      `${echoHost}/api/ui/medias/${encodeURIComponent(cid)}/transcript`,
+      "ui-medias-transcript",
+      "auto"
+    );
+  }
+
+  for (const lid of cleanLessonIds) {
+    addCandidate(
+      `${echoHost}/api/ui/lessons/${encodeURIComponent(lid)}/transcript`,
+      "ui-lessons-transcript",
+      "auto"
+    );
+  }
+
+  let mergedCookie = activeCookie;
+  let sawAuthRedirect = false;
+  const diagnostics: string[] = [];
+
+  for (const cand of candidates) {
+    try {
+      const accept =
+        cand.kind === "vtt"
+          ? "text/vtt, text/plain, */*"
+          : cand.kind === "txt"
+          ? "text/plain, */*"
+          : "application/json, text/vtt, text/plain, */*";
+
+      const res = await fetch(cand.url, {
+        headers: {
+          Cookie: mergedCookie,
+          "User-Agent": userAgent,
+          Accept: accept
+        }
+      });
+      mergedCookie = mergeCookies(mergedCookie, res);
+      const bodyText = await res.text();
+
+      if (isEchoAuthRedirect(res, bodyText, echoHost)) {
+        sawAuthRedirect = true;
+        diagnostics.push(`${cand.label} -> ${res.status || "sso-redirect"}`);
+        continue;
+      }
+
+      diagnostics.push(`${cand.label} -> ${res.status}`);
+      if (!res.ok || !bodyText.trim()) {
+        continue;
+      }
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      const trimmed = bodyText.trim();
+      let parsed: { lines: string[]; fullText: string; cueCount: number } = {
+        lines: [],
+        fullText: "",
+        cueCount: 0
+      };
+
+      if (contentType.includes("json") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          const parsedJson = JSON.parse(trimmed);
+          parsed = parseEcho360Transcript(parsedJson);
+          if (!parsed.fullText) {
+            const nestedVtt = extractVttUrlFromPayload(parsedJson, echoHost);
+            if (nestedVtt && !queuedUrls.has(nestedVtt)) {
+              queuedUrls.add(nestedVtt);
+              const vttRes = await fetch(nestedVtt, {
+                headers: { Cookie: mergedCookie, "User-Agent": userAgent, Accept: "text/vtt, text/plain, */*" }
+              });
+              mergedCookie = mergeCookies(mergedCookie, vttRes);
+              const vttBody = await vttRes.text();
+              if (vttRes.ok && !isEchoAuthRedirect(vttRes, vttBody, echoHost)) {
+                parsed = parseWebVttTranscript(vttBody);
+              }
+            }
+          }
+        } catch {}
+      } else if (
+        contentType.includes("vtt") ||
+        /^WEBVTT/i.test(trimmed) ||
+        /\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\s*-->/.test(trimmed.slice(0, 600))
+      ) {
+        parsed = parseWebVttTranscript(bodyText);
+      } else if (cand.kind === "txt") {
+        parsed = parsePlainTextTranscript(bodyText);
+      }
+
+      if (parsed.fullText.trim().length > 0) {
+        return {
+          transcriptText: parsed.fullText,
+          cueCount: parsed.cueCount,
+          preview: parsed.lines.slice(0, 5).join("\n"),
+          source: cand.label,
+          mergedCookie,
+          authExpired: false,
+          diagnostics
+        };
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "network-error";
+      diagnostics.push(`${cand.label} -> err:${msg.slice(0, 30)}`);
+    }
+  }
+
+  return {
+    transcriptText: "",
+    cueCount: 0,
+    preview: "",
+    source: null,
+    mergedCookie,
+    authExpired: sawAuthRedirect,
+    diagnostics
   };
 }
 
@@ -499,6 +945,7 @@ interface ParsedSyllabusLesson {
   lessonUrl: string;
   hasVideo: boolean;
   streamUrl?: string;
+  transcriptUrl?: string;
   sectionId?: string;
   groupName?: string;
   status: string;
@@ -579,6 +1026,7 @@ function parseSyllabusLessons(json: unknown, echoHost: string, sectionId?: strin
 
     const explicitMediaId = candidateIds[0] || "";
     const streamUrl = pickBestEchoStreamUrl(videoObj || container, echoHost);
+    const transcriptUrl = extractVttUrlFromPayload(videoObj || container, echoHost);
     const hasVideo = Boolean(
       explicitMediaId ||
         streamUrl ||
@@ -616,6 +1064,7 @@ function parseSyllabusLessons(json: unknown, echoHost: string, sectionId?: strin
       lessonUrl: `${echoHost}/lesson/${lessonId}/classroom`,
       hasVideo,
       streamUrl: streamUrl || undefined,
+      transcriptUrl: transcriptUrl || undefined,
       sectionId: sectionId || undefined,
       groupName: groupName || undefined,
       status: "queued"
@@ -865,6 +1314,7 @@ async function resolveRealPlayerMedia(opts: {
   resolvedMediaId: string;
   pageHtml: string;
   m3u8Url: string | null;
+  vttUrl: string | null;
   authExpired: boolean;
   mergedCookie: string;
 }> {
@@ -878,6 +1328,7 @@ async function resolveRealPlayerMedia(opts: {
   let resolvedMediaId = safeMediaId;
   let pageHtml = "";
   let m3u8Url: string | null = null;
+  let vttUrl: string | null = null;
   let authExpired = false;
   let mergedCookie = activeCookie;
 
@@ -889,17 +1340,18 @@ async function resolveRealPlayerMedia(opts: {
       mergedCookie = mergeCookies(mergedCookie, res);
       const html = await res.text();
       if (isEchoAuthRedirect(res, html, echoHost)) {
-        return { resolvedMediaId, pageHtml: html, m3u8Url: null, authExpired: true, mergedCookie };
+        return { resolvedMediaId, pageHtml: html, m3u8Url: null, vttUrl: null, authExpired: true, mergedCookie };
       }
       if (res.ok) {
         pageHtml = html;
         m3u8Url = extractStreamUrlFromPayload(html, echoHost);
+        vttUrl = extractVttUrlFromPayload(html, echoHost);
         const extracted = extractMediaId(html);
         if (extracted && !isUuid(resolvedMediaId)) {
           resolvedMediaId = extracted;
         }
         // Check for embedded player iframe/route if stream URL wasn't inline
-        if (!m3u8Url) {
+        if (!m3u8Url || !vttUrl) {
           const embedMatch = html.match(/(?:src|href)=["']([^"']*\/(?:echoplayer|media)\/[^"']+)["']/i);
           if (embedMatch) {
             const embedUrl = embedMatch[1].startsWith("/") ? `${echoHost}${embedMatch[1]}` : embedMatch[1];
@@ -909,7 +1361,8 @@ async function resolveRealPlayerMedia(opts: {
                 mergedCookie = mergeCookies(mergedCookie, eRes);
                 const eText = await eRes.text();
                 if (!isEchoAuthRedirect(eRes, eText, echoHost) && eRes.ok) {
-                  m3u8Url = extractStreamUrlFromPayload(eText, echoHost);
+                  if (!m3u8Url) m3u8Url = extractStreamUrlFromPayload(eText, echoHost);
+                  if (!vttUrl) vttUrl = extractVttUrlFromPayload(eText, echoHost);
                 }
               } catch {}
             }
@@ -935,7 +1388,7 @@ async function resolveRealPlayerMedia(opts: {
   const visited = new Set<string>();
   for (let idx = 0; idx < jsonEndpoints.length; idx++) {
     const endpoint = jsonEndpoints[idx];
-    if (visited.has(endpoint) || (m3u8Url && isUuid(resolvedMediaId))) break;
+    if (visited.has(endpoint) || (m3u8Url && isUuid(resolvedMediaId) && vttUrl)) break;
     visited.add(endpoint);
 
     try {
@@ -978,10 +1431,13 @@ async function resolveRealPlayerMedia(opts: {
           ? pickBestEchoStreamUrl(parsedJson, echoHost)
           : extractStreamUrlFromPayload(rawText, echoHost);
       }
+      if (!vttUrl) {
+        vttUrl = extractVttUrlFromPayload(parsedJson || rawText, echoHost);
+      }
     } catch {}
   }
 
-  return { resolvedMediaId, pageHtml, m3u8Url, authExpired, mergedCookie };
+  return { resolvedMediaId, pageHtml, m3u8Url, vttUrl, authExpired, mergedCookie };
 }
 
 function extractSectionIdFromString(input?: string | null): string | null {
@@ -1147,7 +1603,7 @@ async function enrichLessonsWithDiskState(lessons: any[], cleanCourse: string): 
         if (txt.trim().length > 0) {
           hasTranscript = true;
           transcriptChars = txt.length;
-          cueCount = txt.split("\n").filter((ln) => ln.includes("[")).length;
+          cueCount = countTranscriptLines(txt);
           break;
         }
       } catch {}
@@ -1986,13 +2442,14 @@ export async function POST(req: NextRequest) {
 
     // ACTION: Quick Fetch Transcript for Queue
     if (action === "fetch-transcript-quick") {
-      const { mediaId, lessonUrl, cookieHeader: clientCookieHeader } = body;
+      const { mediaId, lessonId, lessonUrl, transcriptUrl, cookieHeader: clientCookieHeader } = body;
       const safeMediaId = (mediaId || "").replace(/[^a-zA-Z0-9-_]/g, "");
-      if (!safeMediaId) {
+      const safeLessonId = (lessonId || "").replace(/[^a-zA-Z0-9-_]/g, "");
+      if (!safeMediaId && !safeLessonId) {
         return NextResponse.json({ error: "Missing mediaId" }, { status: 400 });
       }
 
-      let activeCookie = await resolveActiveCookie(req, clientCookieHeader, body.courseId);
+      const activeCookie = await resolveActiveCookie(req, clientCookieHeader, body.courseId);
       if (!activeCookie) {
         return NextResponse.json({ error: "Missing Echo360 session cookie" }, { status: 401 });
       }
@@ -2004,44 +2461,56 @@ export async function POST(req: NextRequest) {
         } catch {}
       }
 
-      const resolved = await resolveRealPlayerMedia({
-        safeMediaId,
-        lessonUrl,
-        echoHost,
-        activeCookie
-      });
-      const candidateIds = Array.from(new Set([resolved.resolvedMediaId, safeMediaId].filter(Boolean)));
+      const lessonIdFromUrl = typeof lessonUrl === "string" ? lessonUrl.match(/\/lesson\/([^/?#]+)/i)?.[1] || "" : "";
+      let resolvedMediaId = safeMediaId;
+      let mergedCookie = activeCookie;
+      let resolvedVttUrl: string | null = null;
+
+      if (!safeMediaId || safeMediaId.startsWith("G_") || (safeLessonId && safeMediaId === safeLessonId)) {
+        const resolved = await resolveRealPlayerMedia({
+          safeMediaId: safeMediaId || safeLessonId,
+          lessonUrl,
+          echoHost,
+          activeCookie: mergedCookie
+        });
+        mergedCookie = resolved.mergedCookie;
+        resolvedMediaId = resolved.resolvedMediaId || resolvedMediaId;
+        resolvedVttUrl = resolved.vttUrl;
+      }
 
       try {
-        for (const cid of candidateIds) {
-          const transcriptUrl = `${echoHost}/api/ui/echoplayer/media/${cid}/transcript`;
-          const trRes = await fetch(transcriptUrl, {
-            headers: {
-              Cookie: activeCookie,
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
-          });
+        const trResult = await fetchEcho360Transcript({
+          echoHost,
+          lessonIds: [safeLessonId, lessonIdFromUrl, safeMediaId].filter(Boolean),
+          mediaIds: [resolvedMediaId, safeMediaId].filter(Boolean),
+          directVttUrls: [typeof transcriptUrl === "string" ? transcriptUrl : "", resolvedVttUrl || ""].filter(Boolean),
+          activeCookie: mergedCookie
+        });
 
-          if (trRes.ok) {
-            const trJson = await trRes.json();
-            const parsed = parseEcho360Transcript(trJson);
-            if (parsed.cueCount > 0) {
-              return NextResponse.json({
-                success: true,
-                resolvedMediaId: cid,
-                hasTranscript: true,
-                cueCount: parsed.cueCount,
-                preview: parsed.lines.slice(0, 5).join("\n"),
-                fullText: parsed.fullText
-              });
-            }
-          }
+        if (trResult.transcriptText && trResult.cueCount > 0) {
+          return NextResponse.json({
+            success: true,
+            resolvedMediaId,
+            hasTranscript: true,
+            cueCount: trResult.cueCount,
+            source: trResult.source,
+            preview: trResult.preview,
+            fullText: trResult.transcriptText,
+            diagnostics: trResult.diagnostics
+          });
         }
+
+        return NextResponse.json({
+          success: true,
+          hasTranscript: false,
+          cueCount: 0,
+          resolvedMediaId,
+          authExpired: trResult.authExpired,
+          diagnostics: trResult.diagnostics
+        });
       } catch (err: any) {
         return NextResponse.json({ error: err.message }, { status: 500 });
       }
-
-      return NextResponse.json({ success: true, hasTranscript: false, cueCount: 0, resolvedMediaId: resolved.resolvedMediaId });
     }
 
     // ACTION: Auto-Ingest Single Lecture in Batch Queue (Supports two-phase pipeline)
@@ -2053,6 +2522,7 @@ export async function POST(req: NextRequest) {
         mediaId,
         sectionId: bodySectionId,
         streamUrl: bodyStreamUrl,
+        transcriptUrl: bodyTranscriptUrl,
         title,
         week = 1,
         date,
@@ -2122,7 +2592,7 @@ export async function POST(req: NextRequest) {
           const txt = await fs.readFile(candidateTranscript, "utf-8");
           if (txt.trim().length > 0) {
             transcriptText = txt;
-            cueCount = txt.split("\n").filter((l) => l.includes("[")).length;
+            cueCount = countTranscriptLines(txt);
             transcriptOutPath = candidateTranscript;
             break;
           }
@@ -2141,6 +2611,15 @@ export async function POST(req: NextRequest) {
           typeof bodyStreamUrl === "string" && bodyStreamUrl.trim() ? bodyStreamUrl.trim() : null;
         let authExpired = false;
         let syllabusRefreshed = false;
+        let syllabusTranscriptUrl: string | undefined;
+        let syllabusLessonId: string | undefined;
+        let resolvedVttUrl: string | null = null;
+        let resolvedAttempted = false;
+        let transcriptSource: string | null = null;
+        let transcriptDiagnostics: string[] = [];
+
+        const lessonIdFromUrl =
+          typeof lessonUrl === "string" ? lessonUrl.match(/\/lesson\/([^/?#]+)/i)?.[1] || "" : "";
 
         const resolvedSectionId = await resolveSectionIdForCourse(req, bodySectionId, cleanCourse);
         const hasCloudFrontCookies = /CloudFront-Policy=/i.test(mergedCookie);
@@ -2164,6 +2643,10 @@ export async function POST(req: NextRequest) {
           syllabusRefreshed = true;
           if (refreshed.authExpired) authExpired = true;
           if (refreshed.matched) {
+            syllabusLessonId = refreshed.matched.lessonId;
+            if (refreshed.matched.transcriptUrl) {
+              syllabusTranscriptUrl = refreshed.matched.transcriptUrl;
+            }
             if (refreshed.matched.mediaId && !refreshed.matched.mediaId.startsWith("G_")) {
               activeMediaId = refreshed.matched.mediaId.replace(/[^a-zA-Z0-9-_]/g, "");
             }
@@ -2180,6 +2663,7 @@ export async function POST(req: NextRequest) {
             activeMediaId.startsWith("G_") ||
             (!transcriptText && safeLessonId && activeMediaId === safeLessonId))
         ) {
+          resolvedAttempted = true;
           const resolved = await resolveRealPlayerMedia({
             safeMediaId: activeMediaId,
             lessonUrl,
@@ -2193,6 +2677,9 @@ export async function POST(req: NextRequest) {
           }
           if (!streamUrl && resolved.m3u8Url) {
             streamUrl = resolved.m3u8Url;
+          }
+          if (resolved.vttUrl) {
+            resolvedVttUrl = resolved.vttUrl;
           }
         }
 
@@ -2214,7 +2701,7 @@ export async function POST(req: NextRequest) {
               const txt = await fs.readFile(transcriptOutPath, "utf-8");
               if (txt.trim().length > 0) {
                 transcriptText = txt;
-                cueCount = txt.split("\n").filter((l) => l.includes("[")).length;
+                cueCount = countTranscriptLines(txt);
               }
             } catch {}
           }
@@ -2230,34 +2717,107 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        // Fetch transcript if not already saved (using real player mediaId UUID when G_ lessonId was given)
+        // Fetch transcript if not already saved
         if (!transcriptText) {
-          const candidateIds = Array.from(
-            new Set([activeMediaId, safeMediaId].filter((id) => Boolean(id) && !id.startsWith("G_")))
-          );
-          for (const cid of candidateIds) {
-            const transcriptUrl = `${echoHost}/api/ui/echoplayer/media/${cid}/transcript`;
-            try {
-              const trRes = await fetch(transcriptUrl, {
-                headers: {
-                  Cookie: mergedCookie,
-                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                }
-              });
-              mergedCookie = mergeCookies(mergedCookie, trRes);
-              if (trRes.ok) {
-                const trJson = await trRes.json();
-                const parsed = parseEcho360Transcript(trJson);
-                if (parsed.fullText && parsed.cueCount > 0) {
-                  transcriptText = parsed.fullText;
-                  cueCount = parsed.cueCount;
-                  await fs.writeFile(transcriptOutPath, transcriptText, "utf-8");
-                  break;
-                }
+          const collectLessonIds = () =>
+            [safeLessonId, lessonIdFromUrl, syllabusLessonId || ""].filter(Boolean);
+          const collectMediaIds = () =>
+            [activeMediaId, safeMediaId].filter(Boolean);
+          const collectVttUrls = () =>
+            [
+              typeof bodyTranscriptUrl === "string" ? bodyTranscriptUrl : "",
+              syllabusTranscriptUrl || "",
+              resolvedVttUrl || ""
+            ].filter(Boolean);
+
+          let trResult = await fetchEcho360Transcript({
+            echoHost,
+            lessonIds: collectLessonIds(),
+            mediaIds: collectMediaIds(),
+            directVttUrls: collectVttUrls(),
+            activeCookie: mergedCookie
+          });
+          mergedCookie = trResult.mergedCookie;
+          transcriptDiagnostics.push(...trResult.diagnostics);
+          if (trResult.authExpired) authExpired = true;
+
+          // If initial attempts missed (e.g. cached streamUrl bypassed /syllabus or lesson HTML), refresh once
+          if (!trResult.transcriptText && !trResult.authExpired && !syllabusRefreshed && resolvedSectionId) {
+            const refreshed = await refreshLessonFromSyllabus({
+              echoHost,
+              sectionId: resolvedSectionId,
+              lessonId: safeLessonId || undefined,
+              mediaId: activeMediaId,
+              activeCookie: mergedCookie
+            });
+            mergedCookie = refreshed.mergedCookie;
+            syllabusRefreshed = true;
+            if (refreshed.authExpired) authExpired = true;
+            if (refreshed.matched) {
+              syllabusLessonId = refreshed.matched.lessonId;
+              if (refreshed.matched.transcriptUrl) {
+                syllabusTranscriptUrl = refreshed.matched.transcriptUrl;
               }
-            } catch (trErr) {
-              console.warn("Could not fetch transcript:", trErr);
+              if (refreshed.matched.mediaId && !refreshed.matched.mediaId.startsWith("G_")) {
+                activeMediaId = refreshed.matched.mediaId.replace(/[^a-zA-Z0-9-_]/g, "");
+              }
+              if (!streamUrl && refreshed.matched.streamUrl) {
+                streamUrl = refreshed.matched.streamUrl;
+              }
+              trResult = await fetchEcho360Transcript({
+                echoHost,
+                lessonIds: collectLessonIds(),
+                mediaIds: collectMediaIds(),
+                directVttUrls: collectVttUrls(),
+                activeCookie: mergedCookie
+              });
+              mergedCookie = trResult.mergedCookie;
+              transcriptDiagnostics.push(...trResult.diagnostics);
+              if (trResult.authExpired) authExpired = true;
             }
+          }
+
+          if (!trResult.transcriptText && !authExpired && !resolvedAttempted) {
+            resolvedAttempted = true;
+            const resolved = await resolveRealPlayerMedia({
+              safeMediaId: activeMediaId,
+              lessonUrl,
+              echoHost,
+              activeCookie: mergedCookie
+            });
+            mergedCookie = resolved.mergedCookie;
+            if (resolved.authExpired) authExpired = true;
+            if (resolved.resolvedMediaId && !resolved.resolvedMediaId.startsWith("G_")) {
+              activeMediaId = resolved.resolvedMediaId.replace(/[^a-zA-Z0-9-_]/g, "");
+            }
+            if (!streamUrl && resolved.m3u8Url) {
+              streamUrl = resolved.m3u8Url;
+            }
+            if (resolved.vttUrl) {
+              resolvedVttUrl = resolved.vttUrl;
+            }
+            if (!authExpired && (resolved.vttUrl || resolved.resolvedMediaId !== safeMediaId)) {
+              trResult = await fetchEcho360Transcript({
+                echoHost,
+                lessonIds: collectLessonIds(),
+                mediaIds: collectMediaIds(),
+                directVttUrls: collectVttUrls(),
+                activeCookie: mergedCookie
+              });
+              mergedCookie = trResult.mergedCookie;
+              transcriptDiagnostics.push(...trResult.diagnostics);
+              if (trResult.authExpired) authExpired = true;
+            }
+          }
+
+          if (trResult.transcriptText.trim().length > 0) {
+            transcriptText = trResult.transcriptText;
+            cueCount = trResult.cueCount;
+            transcriptSource = trResult.source;
+            const finalTranscriptId =
+              activeMediaId && !activeMediaId.startsWith("G_") ? activeMediaId : safeMediaId;
+            transcriptOutPath = path.join(transcriptsDir, `lecture_${finalTranscriptId}.txt`);
+            await fs.writeFile(transcriptOutPath, transcriptText, "utf-8");
           }
         }
 
@@ -2334,12 +2894,20 @@ export async function POST(req: NextRequest) {
         if (phase === "download-media") {
           const hasTranscript = transcriptText.trim().length > 0;
           const mediaReady = hasTranscript || audioDownloaded;
+          const uniqueDiags = Array.from(new Set(transcriptDiagnostics)).slice(0, 4);
+          const transcriptWarning = !hasTranscript
+            ? authExpired
+              ? "Echo360 session redirected to SSO login while fetching transcript."
+              : uniqueDiags.length > 0
+              ? `No Echo360 transcript found (${uniqueDiags.join(", ")})`
+              : "0 Echo360 captions/transcript returned for this recording."
+            : undefined;
           const audioWarning =
             hasTranscript && !audioDownloaded && ffmpegError ? ffmpegError : undefined;
           const warning = !mediaReady
             ? !ffmpegAvailable
               ? "0 Echo360 VTT captions found & ffmpeg not installed (drop .m4a/.vtt manually or install ffmpeg)."
-              : ffmpegError || "0 Echo360 VTT captions found and no .m4a stream could be downloaded."
+              : ffmpegError || transcriptWarning || "0 Echo360 VTT captions found and no .m4a stream could be downloaded."
             : audioWarning
             ? `Transcript saved (${cueCount} cues); audio skipped (${audioWarning})`
             : undefined;
@@ -2355,12 +2923,15 @@ export async function POST(req: NextRequest) {
             needsManualMedia: !mediaReady,
             resolvedMediaId: activeMediaId,
             streamUrl: streamUrl || undefined,
+            transcriptSource: transcriptSource || undefined,
+            transcriptWarning,
+            transcriptDiagnostics: uniqueDiags.length > 0 ? uniqueDiags : undefined,
             audioWarning,
             warning,
             transcriptFile: hasTranscript ? path.basename(transcriptOutPath) : null,
             audioFile: audioDownloaded ? audioFileName : null,
             message: mediaReady
-              ? `Ready: ${hasTranscript ? `${cueCount} VTT cues` : ""}${hasTranscript && audioDownloaded ? " + " : ""}${audioDownloaded ? ".m4a audio" : ""}`
+              ? `Ready: ${hasTranscript ? `${cueCount} transcript cues` : ""}${hasTranscript && audioDownloaded ? " + " : ""}${audioDownloaded ? ".m4a audio" : ""}`
               : warning
           });
         }
@@ -2604,31 +3175,21 @@ export async function POST(req: NextRequest) {
       let mergedCookie = resolved.mergedCookie || activeCookie;
       let transcriptText = "";
       let cueCount = 0;
-      const transcriptUrl = `${echoHost}/api/ui/echoplayer/media/${mediaId}/transcript`;
+      const lessonIdFromUrl = url.match(/\/lesson\/([^/?#]+)/i)?.[1] || "";
 
-      try {
-        const trRes = await fetch(transcriptUrl, {
-          headers: {
-            Cookie: mergedCookie,
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-          }
-        });
-        mergedCookie = mergeCookies(mergedCookie, trRes);
-
-        if (trRes.ok) {
-          const trJson = await trRes.json();
-          const parsed = parseEcho360Transcript(trJson);
-          transcriptText = parsed.fullText;
-          cueCount = parsed.cueCount;
-
-          if (transcriptText) {
-            const txtPath = path.join(transcriptsDir, `lecture_${mediaId}.txt`);
-            await fs.writeFile(txtPath, transcriptText, "utf-8");
-          }
-        }
-      } catch (err) {
-        console.warn("Failed fetching transcript:", err);
+      const trResult = await fetchEcho360Transcript({
+        echoHost,
+        lessonIds: [lessonIdFromUrl, initialId].filter(Boolean),
+        mediaIds: [mediaId, initialId].filter(Boolean),
+        directVttUrls: resolved.vttUrl ? [resolved.vttUrl] : [],
+        activeCookie: mergedCookie
+      });
+      mergedCookie = trResult.mergedCookie;
+      if (trResult.transcriptText.trim().length > 0) {
+        transcriptText = trResult.transcriptText;
+        cueCount = trResult.cueCount;
+        const txtPath = path.join(transcriptsDir, `lecture_${mediaId}.txt`);
+        await fs.writeFile(txtPath, transcriptText, "utf-8");
       }
 
       // 3. Audio Stream Extraction (if requested)
@@ -2666,6 +3227,8 @@ export async function POST(req: NextRequest) {
         week: Number(week) || 1,
         transcriptText,
         cueCount,
+        transcriptSource: trResult.source || undefined,
+        transcriptDiagnostics: trResult.diagnostics.length > 0 ? trResult.diagnostics : undefined,
         audioFile: audioDownloaded ? audioFileName : undefined,
         audioDownloaded,
         message: `Auto-pulled transcript (${cueCount} cues)${audioDownloaded ? " and audio stream" : ""} successfully!`

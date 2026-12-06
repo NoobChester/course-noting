@@ -1,8 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
 const COURSES_DIR = path.join(process.cwd(), "courses");
+
+function createSafeWebStream(fileStream: fs.ReadStream, signal?: AbortSignal): ReadableStream<Uint8Array> {
+  let closed = false;
+
+  const destroyStream = () => {
+    if (closed) return;
+    closed = true;
+    fileStream.removeAllListeners();
+    if (!fileStream.destroyed) {
+      fileStream.destroy();
+    }
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      destroyStream();
+    } else {
+      signal.addEventListener("abort", destroyStream, { once: true });
+    }
+  }
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (closed) {
+        try {
+          controller.close();
+        } catch {}
+        return;
+      }
+
+      fileStream.on("data", (chunk: Buffer | string) => {
+        if (closed) {
+          destroyStream();
+          return;
+        }
+        try {
+          const bytes = typeof chunk === "string" ? Buffer.from(chunk) : new Uint8Array(chunk);
+          controller.enqueue(bytes);
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            fileStream.pause();
+          }
+        } catch {
+          destroyStream();
+        }
+      });
+
+      fileStream.on("end", () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {}
+      });
+
+      fileStream.on("error", (err) => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.error(err);
+        } catch {}
+      });
+    },
+    pull() {
+      if (!closed && fileStream.isPaused()) {
+        fileStream.resume();
+      }
+    },
+    cancel() {
+      destroyStream();
+    }
+  });
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -15,21 +87,24 @@ export async function GET(req: NextRequest) {
 
   // Sanitize path traversal
   const safeFilename = path.basename(filename);
-  const cleanCourseId = courseId.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const cleanCourseId = courseId.toUpperCase().replace(/[^A-Z0-9]/g, "") || "SAMPLE1001";
 
   // Search inside courses/<COURSE>/raw_files/audio/ or fallback courses/<COURSE>/audio/
-  let audioPath = path.join(COURSES_DIR, cleanCourseId, "raw_files", "audio", safeFilename);
+  let audioPath = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourseId, "raw_files", "audio", safeFilename);
   if (!fs.existsSync(audioPath)) {
-    const altAudioPath = path.join(COURSES_DIR, cleanCourseId, "audio", safeFilename);
+    const altAudioPath = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourseId, "audio", safeFilename);
     if (fs.existsSync(altAudioPath)) {
       audioPath = altAudioPath;
     }
   }
 
   if (!fs.existsSync(audioPath)) {
-    return NextResponse.json({ 
-      error: `Audio file '${safeFilename}' not found. Please place it in courses/${cleanCourseId}/raw_files/audio/ or courses/${cleanCourseId}/audio/` 
-    }, { status: 404 });
+    return NextResponse.json(
+      {
+        error: `Audio file '${safeFilename}' not found. Please place it in courses/${cleanCourseId}/raw_files/audio/ or courses/${cleanCourseId}/audio/`
+      },
+      { status: 404 }
+    );
   }
 
   const stat = fs.statSync(audioPath);
@@ -38,22 +113,45 @@ export async function GET(req: NextRequest) {
 
   // Determine mime type
   const ext = path.extname(safeFilename).toLowerCase();
-  const mimeType = ext === ".mp3" ? "audio/mpeg" : ext === ".m4a" ? "audio/mp4" : "audio/aac";
+  const mimeType =
+    ext === ".mp3"
+      ? "audio/mpeg"
+      : ext === ".m4a"
+      ? "audio/mp4"
+      : ext === ".wav"
+      ? "audio/wav"
+      : ext === ".ogg"
+      ? "audio/ogg"
+      : "audio/aac";
 
   if (range) {
-    const parts = range.replace(/bytes=/, "").split("-");
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    const chunkSize = end - start + 1;
+    const parts = range.replace(/bytes=/i, "").split("-");
+    const rawStart = parts[0]?.trim();
+    const rawEnd = parts[1]?.trim();
 
+    let start = rawStart ? parseInt(rawStart, 10) : 0;
+    let end = rawEnd ? parseInt(rawEnd, 10) : fileSize - 1;
+
+    // Handle suffix byte range (e.g. bytes=-500)
+    if (!rawStart && rawEnd && !Number.isNaN(end)) {
+      start = Math.max(0, fileSize - end);
+      end = fileSize - 1;
+    }
+
+    end = Math.min(end, fileSize - 1);
+
+    if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= fileSize || end < start) {
+      return new NextResponse(null, {
+        status: 416,
+        headers: {
+          "Content-Range": `bytes */${fileSize}`
+        }
+      });
+    }
+
+    const chunkSize = end - start + 1;
     const fileStream = fs.createReadStream(audioPath, { start, end });
-    const stream = new ReadableStream({
-      start(controller) {
-        fileStream.on("data", (chunk) => controller.enqueue(chunk));
-        fileStream.on("end", () => controller.close());
-        fileStream.on("error", (err) => controller.error(err));
-      }
-    });
+    const stream = createSafeWebStream(fileStream, req.signal);
 
     return new NextResponse(stream, {
       status: 206,
@@ -64,23 +162,17 @@ export async function GET(req: NextRequest) {
         "Content-Type": mimeType
       }
     });
-  } else {
-    const fileStream = fs.createReadStream(audioPath);
-    const stream = new ReadableStream({
-      start(controller) {
-        fileStream.on("data", (chunk) => controller.enqueue(chunk));
-        fileStream.on("end", () => controller.close());
-        fileStream.on("error", (err) => controller.error(err));
-      }
-    });
-
-    return new NextResponse(stream, {
-      status: 200,
-      headers: {
-        "Content-Length": String(fileSize),
-        "Content-Type": mimeType,
-        "Accept-Ranges": "bytes"
-      }
-    });
   }
+
+  const fileStream = fs.createReadStream(audioPath);
+  const stream = createSafeWebStream(fileStream, req.signal);
+
+  return new NextResponse(stream, {
+    status: 200,
+    headers: {
+      "Content-Length": String(fileSize),
+      "Content-Type": mimeType,
+      "Accept-Ranges": "bytes"
+    }
+  });
 }

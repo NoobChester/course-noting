@@ -289,32 +289,188 @@ def get_authenticated_session():
         print(f"Failed to load cookies: {e}")
         return None
 
+def _format_ts(total_seconds):
+    sec = max(0, int(total_seconds))
+    hrs = sec // 3600
+    mins = (sec % 3600) // 60
+    rem = sec % 60
+    return f"[{hrs:02d}:{mins:02d}:{rem:02d}] "
+
+
+def _parse_cue_ts(cue):
+    for key in ("startMs", "startTimeMs", "start", "startTime", "from", "begin"):
+        val = cue.get(key)
+        if isinstance(val, (int, float)):
+            is_ms = key.endswith("Ms") or val > 10000
+            return _format_ts(val / 1000.0 if is_ms else val)
+        if isinstance(val, str) and val.strip():
+            s = val.strip()
+            m_hms = re.match(r"^(\d{1,2}):(\d{2}):(\d{2})(?:[.,]\d+)?$", s)
+            if m_hms:
+                return f"[{int(m_hms.group(1)):02d}:{m_hms.group(2)}:{m_hms.group(3)}] "
+            m_ms = re.match(r"^(\d{1,2}):(\d{2})(?:[.,]\d+)?$", s)
+            if m_ms:
+                return f"[00:{int(m_ms.group(1)):02d}:{m_ms.group(2)}] "
+            try:
+                num = float(s)
+                is_ms = key.endswith("Ms") or num > 10000
+                return _format_ts(num / 1000.0 if is_ms else num)
+            except ValueError:
+                pass
+    return ""
+
+
+def _strip_vtt_tags(text):
+    text = re.sub(r"</?(?:v|c|lang|ruby|rt|b|i|u)[^>]*>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def transcript_json_to_lines(transcript_json):
     """Recursively extracts cue lines from Echo360 transcript JSON."""
     lines = []
-    
-    def find_cues(obj):
+    cue_keys = ("cues", "transcriptCues", "captions", "entries", "segments")
+
+    def find_cues(obj, depth=0):
+        if depth > 12 or obj is None:
+            return []
+        if isinstance(obj, str):
+            trimmed = obj.strip()
+            if trimmed.startswith("{") or trimmed.startswith("["):
+                try:
+                    return find_cues(json.loads(trimmed), depth + 1)
+                except Exception:
+                    return []
+            return []
         if isinstance(obj, dict):
-            if "cues" in obj and isinstance(obj["cues"], list):
-                return obj["cues"]
+            for k in cue_keys:
+                if isinstance(obj.get(k), list) and obj[k]:
+                    return obj[k]
             for v in obj.values():
-                res = find_cues(v)
-                if res: return res
+                res = find_cues(v, depth + 1)
+                if res:
+                    return res
         elif isinstance(obj, list):
+            if obj and isinstance(obj[0], dict) and any(k in obj[0] for k in ("content", "text", "cueText", "caption", "words")):
+                return obj
             for item in obj:
-                res = find_cues(item)
-                if res: return res
+                res = find_cues(item, depth + 1)
+                if res:
+                    return res
         return []
 
     cues = find_cues(transcript_json) or []
     prev_text = ""
     for cue in cues:
-        txt = cue.get("content", cue.get("text", "")).strip()
-        if txt and txt != prev_text:
-            lines.append(txt)
+        if not isinstance(cue, dict):
+            continue
+        raw_txt = cue.get("content") or cue.get("text") or cue.get("cueText") or cue.get("caption") or ""
+        if not str(raw_txt).strip() and isinstance(cue.get("words"), list):
+            raw_txt = " ".join(
+                str(w.get("text") or w.get("word") or w.get("content") or "")
+                for w in cue["words"] if isinstance(w, dict)
+            )
+        txt = _strip_vtt_tags(str(raw_txt))
+        if txt and txt.lower() != prev_text.lower():
+            lines.append(f"{_parse_cue_ts(cue)}{txt}")
             prev_text = txt
-            
+
     return lines
+
+
+def parse_webvtt_lines(vtt_text):
+    if not vtt_text or not vtt_text.strip():
+        return []
+    head = vtt_text.lstrip()[:500]
+    if re.match(r"^(?:<!DOCTYPE|<html)", head, re.IGNORECASE) or "SAMLRequest" in head:
+        return []
+
+    lines = []
+    prev_text = ""
+    current_ts = ""
+    buf = []
+    skip_block = False
+
+    def flush():
+        nonlocal current_ts, buf, prev_text
+        if not buf:
+            current_ts = ""
+            return
+        joined = _strip_vtt_tags(" ".join(buf))
+        buf = []
+        if joined and joined.lower() != prev_text.lower():
+            lines.append(f"{current_ts}{joined}")
+            prev_text = joined
+        current_ts = ""
+
+    for raw in vtt_text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line:
+            skip_block = False
+            flush()
+            continue
+        if skip_block:
+            continue
+        if re.match(r"^(?:WEBVTT|Kind:|Language:)", line, re.IGNORECASE):
+            continue
+        if re.match(r"^(?:NOTE|STYLE|REGION)\b", line, re.IGNORECASE):
+            flush()
+            skip_block = True
+            continue
+        m_hms = re.match(r"^(\d{1,2}):(\d{2}):(\d{2})(?:[.,]\d+)?\s*-->", line)
+        if m_hms:
+            flush()
+            current_ts = f"[{int(m_hms.group(1)):02d}:{m_hms.group(2)}:{m_hms.group(3)}] "
+            continue
+        m_ms = re.match(r"^(\d{1,2}):(\d{2})(?:[.,]\d+)?\s*-->", line)
+        if m_ms:
+            flush()
+            current_ts = f"[00:{int(m_ms.group(1)):02d}:{m_ms.group(2)}] "
+            continue
+        if not current_ts and line.isdigit():
+            continue
+        buf.append(line)
+    flush()
+    return lines
+
+
+def fetch_echo360_transcript_lines(session, base_domain, lesson_id, media_id):
+    candidates = []
+    if lesson_id and media_id and not str(media_id).startswith("G_"):
+        candidates.extend([
+            ("vtt", f"{base_domain}/api/ui/echoplayer/lessons/{lesson_id}/medias/{media_id}/transcript-file?format=vtt"),
+            ("auto", f"{base_domain}/api/ui/echoplayer/lessons/{lesson_id}/medias/{media_id}/transcript"),
+            ("txt", f"{base_domain}/api/ui/echoplayer/lessons/{lesson_id}/medias/{media_id}/transcript-file?format=txt"),
+        ])
+    if media_id and not str(media_id).startswith("G_"):
+        candidates.extend([
+            ("vtt", f"{base_domain}/api/ui/echoplayer/media/{media_id}/transcript-file?format=vtt"),
+            ("auto", f"{base_domain}/api/ui/echoplayer/media/{media_id}/transcript"),
+            ("auto", f"{base_domain}/api/ui/medias/{media_id}/transcript"),
+        ])
+    if lesson_id:
+        candidates.append(("auto", f"{base_domain}/api/ui/lessons/{lesson_id}/transcript"))
+
+    for kind, url in candidates:
+        try:
+            res = session.get(url)
+            if res.status_code != 200 or not res.text.strip():
+                continue
+            ct = (res.headers.get("content-type") or "").lower()
+            text = res.text.strip()
+            if "json" in ct or text.startswith("{") or text.startswith("["):
+                lines = transcript_json_to_lines(res.json())
+            elif "vtt" in ct or text.upper().startswith("WEBVTT") or "-->" in text[:600]:
+                lines = parse_webvtt_lines(res.text)
+            elif kind == "txt" and not re.match(r"^\s*<(?:!DOCTYPE|html|form)", text, re.IGNORECASE):
+                lines = [_strip_vtt_tags(ln) for ln in text.splitlines() if ln.strip()]
+            else:
+                lines = []
+            if lines:
+                return lines
+        except Exception:
+            continue
+    return []
 
 def build_cookie_header(session):
     if not session:
@@ -499,16 +655,14 @@ def main():
                 stream_url = stream_url or fallback_stream
 
             # 1. Transcript
-            if media_id and not str(media_id).startswith("G_"):
-                tr_url = f"{base_domain}/api/ui/echoplayer/media/{media_id}/transcript"
-                t_res = session.get(tr_url)
-                if t_res.status_code == 200:
-                    lines = transcript_json_to_lines(t_res.json())
-                    if lines:
-                        txt_path = os.path.join(out_dir, "transcripts", f"lecture_{media_id}.txt")
-                        with open(txt_path, "w", encoding="utf-8") as f:
-                            f.write("\n".join(lines))
-                        print(f"  ✓ Saved clean transcript ({len(lines)} cues)")
+            if media_id or lec.get("lesson_id"):
+                lines = fetch_echo360_transcript_lines(session, base_domain, lec.get("lesson_id"), media_id)
+                if lines:
+                    save_id = media_id if media_id and not str(media_id).startswith("G_") else lec.get("lesson_id")
+                    txt_path = os.path.join(out_dir, "transcripts", f"lecture_{save_id}.txt")
+                    with open(txt_path, "w", encoding="utf-8") as f:
+                        f.write("\n".join(lines))
+                    print(f"  ✓ Saved clean transcript ({len(lines)} cues)")
 
             # 2. Audio
             if args.audio:
@@ -570,16 +724,12 @@ def main():
     print(f"Found Echo360 Media ID: {media_id}")
 
     # 1. Fetch transcript
-    transcript_url = f"{base_domain}/api/ui/echoplayer/media/{media_id}/transcript"
-    tr_res = session.get(transcript_url)
-
-    if tr_res.status_code == 200:
-        lines = transcript_json_to_lines(tr_res.json())
-        if lines:
-            txt_path = os.path.join(out_dir, "transcripts", f"lecture_{media_id}.txt")
-            with open(txt_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
-            print(f"Saved clean transcript ({len(lines)} cues): {txt_path}")
+    lines = fetch_echo360_transcript_lines(session, base_domain, lesson_id, media_id)
+    if lines:
+        txt_path = os.path.join(out_dir, "transcripts", f"lecture_{media_id}.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        print(f"Saved clean transcript ({len(lines)} cues): {txt_path}")
 
     # 2. Download audio if requested
     if args.audio:

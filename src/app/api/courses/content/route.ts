@@ -4,7 +4,7 @@ import path from "path";
 import JSZip from "jszip";
 import {
   checkCourseMaterialCoverage,
-  extractMaterialText,
+  extractMaterialWithDiagnostics,
   reindexCourseMaterials,
   saveExtractedSidecar
 } from "@/lib/material-extractor";
@@ -51,10 +51,10 @@ export async function GET(req: NextRequest) {
 // PUT: Re-extract existing uploaded PDFs/materials into `_extracted/*.txt` sidecars
 export async function PUT(req: NextRequest) {
   try {
-    const { courseId = "sample1001" } = await req.json();
+    const { courseId = "sample1001", force = false } = await req.json();
     const cleanCourse = String(courseId).toUpperCase().replace(/[^A-Z0-9]/g, "");
     const courseDir = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse);
-    const summary = await reindexCourseMaterials(courseDir);
+    const summary = await reindexCourseMaterials(courseDir, { force: Boolean(force) });
     return NextResponse.json({
       success: true,
       courseId: cleanCourse,
@@ -139,7 +139,7 @@ export async function POST(req: NextRequest) {
         }
 
         const itemId = `content-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-        const extractedText = await extractMaterialText(entryBuffer, entryExt);
+        const { text: extractedText, diagnostics } = await extractMaterialWithDiagnostics(entryBuffer, entryExt);
         const sidecar = await saveExtractedSidecar(
           path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse),
           itemId,
@@ -159,6 +159,9 @@ export async function POST(req: NextRequest) {
           uploadedAt: new Date().toISOString(),
           extractedPath: sidecar.extractedPath,
           extractedChars: sidecar.extractedChars,
+          extractionQuality: diagnostics.quality,
+          repairedControlChars: diagnostics.repairedControlChars,
+          ...(diagnostics.warning ? { extractionWarning: diagnostics.warning } : {}),
           textSnippet: extractedText ? extractedText.slice(0, 2500) : ""
         };
 
@@ -196,7 +199,7 @@ export async function POST(req: NextRequest) {
     await fs.writeFile(targetFilePath, buffer);
 
     const itemId = `content-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const extractedText = await extractMaterialText(buffer, ext);
+    const { text: extractedText, diagnostics } = await extractMaterialWithDiagnostics(buffer, ext);
     const sidecar = await saveExtractedSidecar(
       path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse),
       itemId,
@@ -216,6 +219,9 @@ export async function POST(req: NextRequest) {
       uploadedAt: new Date().toISOString(),
       extractedPath: sidecar.extractedPath,
       extractedChars: sidecar.extractedChars,
+      extractionQuality: diagnostics.quality,
+      repairedControlChars: diagnostics.repairedControlChars,
+      ...(diagnostics.warning ? { extractionWarning: diagnostics.warning } : {}),
       textSnippet: extractedText ? extractedText.slice(0, 2500) : ""
     };
 

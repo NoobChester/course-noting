@@ -77,6 +77,9 @@ interface CourseMaterialItem {
   size: number;
   extractedPath?: string;
   extractedChars?: number;
+  extractionQuality?: "clean" | "repaired_type1" | "degraded";
+  repairedControlChars?: number;
+  extractionWarning?: string;
 }
 
 interface CoverageData {
@@ -846,6 +849,7 @@ export function IngestionWorkspace() {
           mediaId: item.mediaId,
           sectionId: item.sectionId,
           streamUrl: item.streamUrl,
+          transcriptUrl: item.transcriptUrl,
           title: item.title,
           week: item.week,
           date: item.date,
@@ -859,16 +863,24 @@ export function IngestionWorkspace() {
 
       const data = await res.json();
       if (!res.ok || data.mediaReady === false) {
-        const msg = data.warning || data.error || "Media unavailable";
+        const msg = data.transcriptWarning || data.warning || data.error || "Media unavailable";
         setDiscoveredLectures((prev) =>
           prev.map((l) =>
             l.lessonId === item.lessonId
-              ? { ...l, status: "error", error: msg, needsMedia: true, progressStage: msg }
+              ? {
+                  ...l,
+                  status: "error",
+                  error: msg,
+                  transcriptWarning: data.transcriptWarning,
+                  needsMedia: true,
+                  progressStage: msg
+                }
               : l
           )
         );
         setQueueMessage(msg);
       } else {
+        const hasTr = Boolean(data.hasTranscript || data.cueCount > 0);
         setDiscoveredLectures((prev) =>
           prev.map((l) =>
             l.lessonId === item.lessonId
@@ -876,16 +888,21 @@ export function IngestionWorkspace() {
                   ...l,
                   status: "media_ready",
                   error: undefined,
-                  audioWarning: data.warning,
+                  audioWarning: data.audioWarning,
+                  transcriptWarning: data.transcriptWarning,
                   needsMedia: false,
-                  hasTranscript: Boolean(data.hasTranscript || data.cueCount > 0),
+                  hasTranscript: hasTr,
                   audioDownloaded: Boolean(data.audioDownloaded),
                   transcriptCueCount: data.cueCount ?? l.transcriptCueCount
                 }
               : l
           )
         );
-        setQueueMessage(data.message || `Downloaded media for ${item.title}`);
+        setQueueMessage(
+          !hasTr && data.transcriptWarning
+            ? `${data.message || `Updated ${item.title}`} — ${data.transcriptWarning}`
+            : data.message || `Downloaded media for ${item.title}`
+        );
         await syncDiskStatus(courseId);
         setSelectedMediaId(data.resolvedMediaId || item.mediaId || item.lessonId);
       }
@@ -996,14 +1013,16 @@ export function IngestionWorkspace() {
       const res = await fetch("/api/courses/content", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ courseId })
+        body: JSON.stringify({ courseId, force: true })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Re-extraction failed");
 
       await fetchCourseMaterials(courseId);
       setMaterialMessage(
-        `Re-extraction complete: ${data.reextracted ?? 0} re-extracted out of ${data.total ?? 0} (${data.failed ?? 0} failed).`
+        `Re-extraction complete: ${data.reextracted ?? 0} re-extracted out of ${data.total ?? 0}${
+          data.repairedCount ? ` (${data.repairedCount} repaired)` : ""
+        }${data.failed ? `, ${data.failed} failed` : ""}.`
       );
     } catch (err: unknown) {
       setMaterialMessage(err instanceof Error ? err.message : "Re-extraction failed");
@@ -1525,6 +1544,23 @@ export function IngestionWorkspace() {
               >
                 Clear
               </button>
+              {discoveredLectures.some((l) => !l.hasTranscript) && (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => {
+                    const updated = discoveredLectures.map((l) => ({
+                      ...l,
+                      selected: !l.hasTranscript
+                    }));
+                    setDiscoveredLectures(updated);
+                    void startBatchDownload(courseId, updated, false);
+                  }}
+                  className="ml-auto px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 border border-emerald-500/40 text-emerald-300 font-semibold cursor-pointer"
+                >
+                  Pull Missing Transcripts ({discoveredLectures.filter((l) => !l.hasTranscript).length})
+                </button>
+              )}
             </div>
 
             <div className="overflow-x-auto rounded-xl border border-zinc-800">
@@ -1539,7 +1575,22 @@ export function IngestionWorkspace() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/80 bg-zinc-950/30">
-                  {discoveredLectures.map((item) => {
+                  {discoveredLectures.map((row) => {
+                    const liveItem = activeSessionForCourse?.lectures.find(
+                      (s) => s.lessonId === row.lessonId
+                    );
+                    const item = liveItem
+                      ? {
+                          ...row,
+                          status: liveItem.status,
+                          hasTranscript: liveItem.hasTranscript ?? row.hasTranscript,
+                          audioDownloaded: liveItem.audioDownloaded ?? row.audioDownloaded,
+                          transcriptCueCount: liveItem.transcriptCueCount ?? row.transcriptCueCount,
+                          error: liveItem.error,
+                          audioWarning: liveItem.audioWarning,
+                          transcriptWarning: liveItem.transcriptWarning
+                        }
+                      : row;
                     const isPulling = pullingSingleId === item.lessonId || item.status === "pulling";
                     const isUploading = uploadingMediaId === item.lessonId;
 
@@ -1598,10 +1649,10 @@ export function IngestionWorkspace() {
                               )}
                             </div>
                           )}
-                          {(item.error || item.audioWarning) && (
+                          {(item.error || item.audioWarning || (!item.hasTranscript && item.transcriptWarning)) && (
                             <div className="text-[11px] text-amber-300 flex items-center gap-1">
                               <AlertCircle className="w-3 h-3 shrink-0" />
-                              <span>{item.error || item.audioWarning}</span>
+                              <span>{item.error || item.transcriptWarning || item.audioWarning}</span>
                             </div>
                           )}
                         </td>
@@ -1810,9 +1861,27 @@ export function IngestionWorkspace() {
                     </td>
                     <td className="p-3 font-mono">
                       {item.extractedChars ? (
-                        <span className="text-emerald-300">
-                          {item.extractedChars.toLocaleString()} chars
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-emerald-300">
+                            {item.extractedChars.toLocaleString()} chars
+                          </span>
+                          {item.extractionQuality === "repaired_type1" && (
+                            <span
+                              title={item.extractionWarning || "Legacy Type-1 math fonts repaired"}
+                              className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-300 font-sans"
+                            >
+                              Type-1 repaired
+                            </span>
+                          )}
+                          {item.extractionQuality === "degraded" && (
+                            <span
+                              title={item.extractionWarning || "PDF text layer had unmapped artifacts"}
+                              className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300 font-sans"
+                            >
+                              Degraded text
+                            </span>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-zinc-500">0 chars</span>
                       )}
