@@ -3,8 +3,10 @@
 import React from "react";
 import { Play, X, Volume2 } from "lucide-react";
 import { useBackgroundIngest } from "@/context/BackgroundIngestContext";
+import { useRuntimeMode } from "@/lib/runtime-mode";
 
 export function SmartResumeBanner() {
+  const { isStatic, isChecking } = useRuntimeMode();
   const {
     hasIncompleteSession,
     interruptedSession,
@@ -13,7 +15,7 @@ export function SmartResumeBanner() {
     dismissInterruptedSession
   } = useBackgroundIngest();
 
-  if (!hasIncompleteSession || !interruptedSession || isRunning) {
+  if (isStatic || isChecking || !hasIncompleteSession || !interruptedSession || isRunning) {
     return null;
   }
 

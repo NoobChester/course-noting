@@ -9,10 +9,13 @@ import {
   GraduationCap,
   Plus,
   Menu,
-  X
+  X,
+  HardDrive,
+  Globe
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import { getCourseCatalog, setActiveCourseId } from "@/lib/pack-loader";
+import { useRuntimeMode } from "@/lib/runtime-mode";
 
 const DEFAULT_COURSE: CourseMeta = {
   id: "sample1001",
@@ -25,12 +28,15 @@ export function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { isLocal, isStatic, isChecking } = useRuntimeMode();
   const [courses, setCourses] = useState<CourseMeta[]>([]);
   const [activeCourse, setActiveCourse] = useState<CourseMeta>(DEFAULT_COURSE);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const loadCourses = useCallback(async (preferredCourseId?: string) => {
+    if (isChecking) return;
+
     const queryCourse = searchParams.get("course");
     const savedCourseId =
       preferredCourseId ||
@@ -39,16 +45,18 @@ export function Navbar() {
       "sample1001";
 
     let list: CourseMeta[] = [];
-    try {
-      const res = await fetch("/api/courses", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as CourseMeta[];
-        if (Array.isArray(data) && data.length > 0) {
-          list = data;
+    if (isLocal) {
+      try {
+        const res = await fetch("/api/courses", { cache: "no-store" });
+        if (res.ok) {
+          const data = (await res.json()) as CourseMeta[];
+          if (Array.isArray(data) && data.length > 0) {
+            list = data;
+          }
         }
+      } catch {
+        // Fallback to static catalog
       }
-    } catch {
-      // Fallback to static catalog
     }
 
     if (list.length === 0) {
@@ -75,9 +83,10 @@ export function Navbar() {
       setActiveCourse(matched);
       setActiveCourseId(matched.id);
     }
-  }, [searchParams]);
+  }, [isChecking, isLocal, searchParams]);
 
   useEffect(() => {
+    if (isChecking) return;
     let cancelled = false;
     Promise.resolve().then(() => {
       if (!cancelled) {
@@ -87,7 +96,7 @@ export function Navbar() {
     return () => {
       cancelled = true;
     };
-  }, [loadCourses, pathname]);
+  }, [isChecking, loadCourses, pathname]);
 
   useEffect(() => {
     const handleCourseEvent = (e: Event) => {
@@ -181,27 +190,55 @@ export function Navbar() {
             )}
           </div>
 
-          {/* Desktop Navigation */}
-          <nav className="hidden sm:flex items-center gap-1.5">
-            {navLinks.map((item) => {
-              const Icon = item.icon;
-              const isActive = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                    isActive
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
+          {/* Desktop Navigation & Mode Pill */}
+          <div className="hidden sm:flex items-center gap-3">
+            <span
+              title={
+                isLocal
+                  ? "Connected to local Node API (Echo360, ffmpeg, and courses/ folder enabled)"
+                  : isStatic
+                  ? "Static GitHub Pages mode (server ingestion locked; use Local Studio for Echo360 & file writes)"
+                  : "Checking server capabilities..."
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                isLocal
+                  ? "bg-emerald-950/50 border-emerald-500/35 text-emerald-300"
+                  : isStatic
+                  ? "bg-amber-950/50 border-amber-500/35 text-amber-300"
+                  : "bg-zinc-900 border-zinc-800 text-zinc-400"
+              }`}
+            >
+              {isLocal ? (
+                <HardDrive className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Globe className="w-3 h-3 text-amber-400" />
+              )}
+              <span>
+                {isLocal ? "Local Studio" : isStatic ? "GitHub Pages • Static" : "Detecting..."}
+              </span>
+            </span>
+
+            <nav className="flex items-center gap-1.5">
+              {navLinks.map((item) => {
+                const Icon = item.icon;
+                const isActive = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      isActive
+                        ? "bg-indigo-600 text-white shadow-sm"
+                        : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
 
           {/* Mobile Hamburger Button */}
           <button
@@ -224,7 +261,21 @@ export function Navbar() {
           />
           <div className="fixed inset-y-0 right-0 w-72 max-w-[85vw] bg-zinc-950 border-l border-zinc-800 shadow-2xl flex flex-col p-5 space-y-5 z-10">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-              <div className="text-sm font-black text-white">{activeCourse.code}</div>
+              <div className="space-y-1">
+                <div className="text-sm font-black text-white">{activeCourse.code}</div>
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                    isLocal
+                      ? "bg-emerald-950/50 border-emerald-500/35 text-emerald-300"
+                      : isStatic
+                      ? "bg-amber-950/50 border-amber-500/35 text-amber-300"
+                      : "bg-zinc-900 border-zinc-800 text-zinc-400"
+                  }`}
+                >
+                  {isLocal ? <HardDrive className="w-2.5 h-2.5" /> : <Globe className="w-2.5 h-2.5" />}
+                  <span>{isLocal ? "Local Studio" : isStatic ? "GitHub Pages • Static" : "Detecting..."}</span>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}

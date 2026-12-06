@@ -34,8 +34,13 @@ def main():
             api_stashed = True
 
         print("=== Step 3: Compiling static HTML export with Next.js ===")
+        next_types_dir = os.path.join(BASE_DIR, ".next", "types")
+        if os.path.exists(next_types_dir):
+            shutil.rmtree(next_types_dir, ignore_errors=True)
+
         env = os.environ.copy()
         env["NEXT_EXPORT"] = "true"
+        env["NEXT_PUBLIC_STATIC_EXPORT"] = "true"
         
         # Use npx or npm based on OS
         cmd = ["npx.cmd" if os.name == "nt" else "npx", "next", "build"]

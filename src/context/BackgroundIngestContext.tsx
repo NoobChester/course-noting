@@ -8,12 +8,14 @@ import React, {
   useRef,
   useCallback
 } from "react";
+import { isStaticExportBuild, useRuntimeMode } from "@/lib/runtime-mode";
 
 export interface IngestLectureItem {
   lessonId: string;
   mediaId: string;
   sectionId?: string;
   streamUrl?: string;
+  transcriptUrl?: string;
   groupName?: string;
   title: string;
   week: number;
@@ -24,6 +26,7 @@ export interface IngestLectureItem {
   status: "queued" | "pulling" | "media_ready" | "error";
   error?: string;
   audioWarning?: string;
+  transcriptWarning?: string;
   outlineTopic?: string;
   outlineDescription?: string;
   outlineDateRange?: string;
@@ -94,6 +97,13 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
   const [interruptedSession, setInterruptedSession] = useState<IngestSession | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
 
+  const { isLocal, isStatic } = useRuntimeMode();
+  const isLocalRef = useRef(isLocal);
+
+  useEffect(() => {
+    isLocalRef.current = isLocal;
+  }, [isLocal]);
+
   const isPausedRef = useRef(false);
   const isCancelledRef = useRef(false);
   const resumeResolverRef = useRef<(() => void) | null>(null);
@@ -134,9 +144,9 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
     });
   }, []);
 
-  // Hydrate interrupted download sessions on mount; ignore legacy non-download sessions
+  // Hydrate interrupted download sessions on mount only in Local Studio mode
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !isLocal || isStatic || isStaticExportBuild()) return;
     const timer = setTimeout(() => {
       try {
         const stored = localStorage.getItem(STORAGE_KEY);
@@ -184,7 +194,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, []);
+  }, [isLocal, isStatic]);
 
   const checkWaitWhilePaused = async () => {
     if (!isPausedRef.current) return;
@@ -205,17 +215,27 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
     const selectedLectures = currentSession.lectures.filter((l) => l.selected);
     const totalCount = selectedLectures.length;
 
+    const hasAllRequestedMedia = (l: IngestLectureItem) =>
+      Boolean(l.hasTranscript) && (!echoAudioOnly || Boolean(l.audioDownloaded));
+
+    const completedIndices = new Set<number>();
+    currentSession.lectures.forEach((l, idx) => {
+      if (l.selected && hasAllRequestedMedia(l)) {
+        completedIndices.add(idx);
+      }
+    });
+
     for (let i = 0; i < currentSession.lectures.length; i++) {
       if (isCancelledRef.current) break;
       await checkWaitWhilePaused();
       if (isCancelledRef.current) break;
 
       const item = currentSession.lectures[i];
-      if (!item.selected || item.status === "media_ready") {
+      if (!item.selected || hasAllRequestedMedia(item)) {
         continue;
       }
 
-      const currentDone = currentSession.lectures.filter((l) => l.selected && l.status === "media_ready").length;
+      const currentDone = completedIndices.size;
       const progressPercent = Math.round((currentDone / Math.max(1, totalCount)) * 100);
 
       currentSession = {
@@ -263,6 +283,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
             mediaId: item.mediaId,
             sectionId: item.sectionId,
             streamUrl: item.streamUrl,
+            transcriptUrl: item.transcriptUrl,
             title: item.title,
             week: item.week,
             date: item.date,
@@ -277,8 +298,9 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
         const data = await res.json();
         if (res.ok && data.mediaReady === false) {
           const warnMsg =
+            data.transcriptWarning ||
             data.warning ||
-            "0 Echo360 VTT cues & audio unavailable — drop .m4a or .vtt manually";
+            "0 Echo360 captions & audio unavailable — drop .m4a or .vtt manually";
           currentSession = {
             ...currentSession,
             errorCount: currentSession.errorCount + 1,
@@ -291,6 +313,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
                     ...l,
                     status: "error",
                     error: warnMsg,
+                    transcriptWarning: data.transcriptWarning,
                     needsMedia: true,
                     hasTranscript: Boolean(data.hasTranscript),
                     audioDownloaded: Boolean(data.audioDownloaded),
@@ -305,15 +328,17 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
           setSession(currentSession);
           saveSessionToStorage(currentSession);
         } else if (res.ok) {
-          const newDone = currentSession.lectures.filter(
-            (l, idx) => l.selected && (idx === i || l.status === "media_ready")
-          ).length;
+          completedIndices.add(i);
+          const newDone = completedIndices.size;
           const newPercent = Math.round((newDone / Math.max(1, totalCount)) * 100);
+          const hasTr = Boolean(data.hasTranscript || data.cueCount > 0);
           const readyLabel =
-            data.audioDownloaded && data.cueCount > 0
+            data.audioDownloaded && hasTr
               ? `Transcript (${data.cueCount} cues) + .m4a ready`
-              : data.cueCount > 0
+              : hasTr
               ? `Transcript (${data.cueCount} cues) ready`
+              : data.transcriptWarning
+              ? `Audio ready — ${data.transcriptWarning}`
               : "Audio .m4a ready";
 
           currentSession = {
@@ -328,9 +353,10 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
                     ...l,
                     status: "media_ready",
                     error: undefined,
-                    audioWarning: data.warning,
+                    audioWarning: data.audioWarning,
+                    transcriptWarning: data.transcriptWarning,
                     needsMedia: false,
-                    hasTranscript: Boolean(data.hasTranscript || data.cueCount > 0),
+                    hasTranscript: hasTr,
                     audioDownloaded: Boolean(data.audioDownloaded),
                     transcriptCueCount: data.cueCount ?? l.transcriptCueCount,
                     ffmpegAvailable: data.ffmpegAvailable,
@@ -392,7 +418,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
     }
 
     if (!isCancelledRef.current) {
-      const finalDone = currentSession.lectures.filter((l) => l.selected && l.status === "media_ready").length;
+      const finalDone = completedIndices.size;
       const isAllDone = finalDone >= totalCount;
 
       currentSession = {
@@ -401,7 +427,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
         phase: "idle",
         progressPercent: isAllDone ? 100 : currentSession.progressPercent,
         currentStage: isAllDone
-          ? `All ${totalCount} lecture media item(s) downloaded!`
+          ? `All ${totalCount} lecture item(s) processed!`
           : `Download paused (${finalDone}/${totalCount} ready).`,
         updatedAt: new Date().toISOString()
       };
@@ -417,7 +443,11 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
     lectures: IngestLectureItem[],
     echoAudioOnly: boolean = true
   ) => {
+    if (!isLocalRef.current || isStaticExportBuild()) return;
     const selected = lectures.filter((l) => l.selected);
+    const alreadyDone = selected.filter(
+      (l) => Boolean(l.hasTranscript) && (!echoAudioOnly || Boolean(l.audioDownloaded))
+    ).length;
     const newSession: IngestSession = {
       id: `download_${courseId}_${Date.now()}`,
       courseId,
@@ -429,9 +459,9 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
       status: "running",
       currentLectureIndex: 1,
       currentLectureTitle: selected[0]?.title || "",
-      currentStage: "Starting media downloads...",
+      currentStage: echoAudioOnly ? "Starting media downloads..." : "Starting transcript pulls...",
       progressPercent: 0,
-      completedCount: selected.filter((l) => l.status === "media_ready").length,
+      completedCount: alreadyDone,
       totalCount: selected.length,
       errorCount: 0
     };
@@ -498,7 +528,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
   };
 
   const resumeInterruptedSession = async () => {
-    if (!interruptedSession) return;
+    if (!interruptedSession || !isLocalRef.current || isStaticExportBuild()) return;
     setHasIncompleteSession(false);
     const targetSession: IngestSession = {
       ...interruptedSession,
@@ -520,6 +550,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
   };
 
   const retryFailedItems = async () => {
+    if (!isLocalRef.current || isStaticExportBuild()) return;
     const active = sessionRef.current || interruptedSession;
     if (!active || isRunning) return;
 
@@ -573,7 +604,7 @@ export function BackgroundIngestProvider({ children }: { children: React.ReactNo
         session,
         isRunning,
         isPaused,
-        hasIncompleteSession,
+        hasIncompleteSession: isStatic ? false : hasIncompleteSession,
         interruptedSession,
         dockOpen,
         setDockOpen,
