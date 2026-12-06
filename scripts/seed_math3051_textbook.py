@@ -1,274 +1,159 @@
 #!/usr/bin/env python3
 """
 seed_math3051_textbook.py
-Extracts and generates all textbook exercises from LectureNotes.pdf
-across Chapters 2 through 11 (Exercises 2.1 to 11.3, numbering Q130 to Q287)
-with full metadata, chapter topics, concept links, and notes.
+Deterministically generates all MATH3051 textbook exercises (Chapters 2 through 11,
+Exercises 2.1 to 11.3, Q130 to Q287) from the verified local dataset:
+  courses/MATH3051/textbook_exercises.json
+
+Preserves any existing user-written notes inside `<!-- split:solution -->`
+and keeps all university exercise data gitignored under `courses/MATH3051/`.
 """
 
+import json
 import os
 import re
-import json
-import pypdf
+import sys
+from pathlib import Path
 
-COURSE_DIR = r"C:\Users\User\course noting\courses\MATH3051"
-PDF_PATH = os.path.join(COURSE_DIR, "raw_files", "LectureNotes.pdf")
-QUESTIONS_DIR = os.path.join(COURSE_DIR, "questions")
-os.makedirs(QUESTIONS_DIR, exist_ok=True)
-
-CHAPTER_CONFIG = [
-    {
-        "ch": 2,
-        "name": "Metric Spaces",
-        "week": 2,
-        "concept": "metric-topological-foundations",
-        "p_start": 47,
-        "p_end": 54,
-        "next_ch": "Chapter 3",
-        "section": "2.11"
-    },
-    {
-        "ch": 3,
-        "name": "Topological Spaces",
-        "week": 3,
-        "concept": "metric-topological-foundations",
-        "p_start": 76,
-        "p_end": 81,
-        "next_ch": "Chapter 4",
-        "section": "3.12"
-    },
-    {
-        "ch": 4,
-        "name": "Measure Theory & Lebesgue Integrals",
-        "week": 4,
-        "concept": "measure-theory-lebesgue-integrals",
-        "p_start": 106,
-        "p_end": 110,
-        "next_ch": "Chapter 5",
-        "section": "4.5"
-    },
-    {
-        "ch": 5,
-        "name": "Normed Vector Spaces",
-        "week": 7,
-        "concept": "normed-spaces-duals-theorems",
-        "p_start": 147,
-        "p_end": 152,
-        "next_ch": "Chapter 6",
-        "section": "5.16"
-    },
-    {
-        "ch": 6,
-        "name": "Differential Calculus in Normed Spaces",
-        "week": 8,
-        "concept": "normed-spaces-duals-theorems",
-        "p_start": 160,
-        "p_end": 163,
-        "next_ch": "Chapter 7",
-        "section": "6.5"
-    },
-    {
-        "ch": 7,
-        "name": "The Lp Spaces",
-        "week": 8,
-        "concept": "lp-spaces-hilbert-spaces",
-        "p_start": 181,
-        "p_end": 184,
-        "next_ch": "Chapter 8",
-        "section": "7.5"
-    },
-    {
-        "ch": 8,
-        "name": "Hilbert Spaces",
-        "week": 9,
-        "concept": "lp-spaces-hilbert-spaces",
-        "p_start": 206,
-        "p_end": 209,
-        "next_ch": "Chapter 9",
-        "section": "8.9"
-    },
-    {
-        "ch": 10,
-        "name": "Compact Operators",
-        "week": 10,
-        "concept": "sobolev-spaces-compact-operators-pdes",
-        "p_start": 240,
-        "p_end": 243,
-        "next_ch": "Chapter 11",
-        "section": "10.8"
-    },
-    {
-        "ch": 11,
-        "name": "The Galerkin Methods",
-        "week": 10,
-        "concept": "sobolev-spaces-compact-operators-pdes",
-        "p_start": 247,
-        "p_end": 250,
-        "next_ch": "Chapter 12",
-        "section": "11.3"
-    }
-]
-
-def clean_exercise_text(raw_text):
-    # Ligatures
-    t = raw_text.replace('ﬁ', 'fi').replace('ﬂ', 'fl').replace('ﬀ', 'ff').replace('ﬃ', 'ffi')
-    # Math symbols from Type 1 font
-    t = t.replace(';:::;', ', \\dots, ')
-    t = t.replace(';:::', ', \\dots')
-    t = t.replace(';::: ', ', \\dots ')
-    t = t.replace(' 2 ', ' \\in ')
-    t = t.replace(' 2Rn', ' \\in \\mathbb{R}^n')
-    t = t.replace(' 2C', ' \\in \\mathbb{C}')
-    t = t.replace(' 2X', ' \\in X')
-    t = t.replace(' 2Y', ' \\in Y')
-    t = t.replace(' 2H', ' \\in H')
-    t = t.replace(' 8 ', ' \\forall ')
-    t = t.replace('8x', '\\forall x')
-    t = t.replace('8y', '\\forall y')
-    t = t.replace('8n', '\\forall n')
-    t = t.replace('8k', '\\forall k')
-    t = t.replace('8t', '\\forall t')
-    t = t.replace(' 9 ', ' \\exists ')
-    t = t.replace('! =)', ' \\implies ')
-    t = t.replace(' =)', ' \\implies ')
-    t = t.replace(' <=>', ' \\iff ')
-    t = t.replace(' ! ', ' \\to ')
-    
-    # Strip running headers
-    lines = [l.strip() for l in t.split('\n') if l.strip()]
-    clean_lines = []
-    for l in lines:
-        if re.match(r'^\d+\s+Thanh Tran$', l) or re.match(r'^Applied Real and Functional Analysis\s+\d+$', l):
-            continue
-        if re.search(r'^\d+\.\d+\s+Exercises$', l):
-            continue
-        clean_lines.append(l)
-    
-    full = ' '.join(clean_lines)
-    # clean extra whitespace
-    full = re.sub(r'\s+', ' ', full).strip()
-    return full
-
-def generate_title(ex_str, prompt):
-    # Try to find a heading or clean the first sentence
-    first_sentence = prompt.split('.')[0]
-    if len(first_sentence) < 15 and len(prompt.split('.')) > 1:
-        first_sentence = prompt.split('.')[0] + ': ' + prompt.split('.')[1]
-    title = first_sentence.replace('**', '').replace('*', '').strip()
-    # remove leading exercise number if repeated
-    title = re.sub(rf'^{re.escape(ex_str)}\.?\s*', '', title)
-    if len(title) > 65:
-        title = title[:62] + '...'
-    if not title:
-        title = f"Exercise {ex_str}"
-    return title
-
-def main():
-    print(f"Reading {PDF_PATH}...")
-    reader = pypdf.PdfReader(PDF_PATH)
-    total_pdf_pages = len(reader.pages)
-    print(f"Total pages: {total_pdf_pages}")
-
-    current_number = 130
-    total_created = 0
-
-    for cfg in CHAPTER_CONFIG:
-        ch = cfg["ch"]
-        print(f"\nProcessing Chapter {ch}: {cfg['name']}...")
-        
-        # Extract text from page range
-        ch_text = ""
-        for p in range(cfg["p_start"] - 1, min(cfg["p_end"], total_pdf_pages)):
-            ch_text += reader.pages[p].extract_text() + "\n"
-        
-        # Locate exercises section
-        m = re.search(rf'{ch}\.\d+\s+Exercises', ch_text)
-        if m:
-            ch_text = ch_text[m.start():]
-        end = ch_text.find(cfg["next_ch"])
-        if end != -1:
-            ch_text = ch_text[:end]
-            
-        # Split exercises by pattern e.g. \n*2.1. or \n2.1.
-        chunks = re.split(rf'\n(?=\*?\*?{ch}\.\d+\.)', ch_text)
-        # Drop the header chunk
-        ex_chunks = [c for c in chunks if re.match(rf'^\*?\*?{ch}\.\d+\.', c.strip())]
-        print(f"  Found {len(ex_chunks)} exercises for Chapter {ch}")
-
-        for chunk in ex_chunks:
-            # Extract exercise label
-            label_match = re.match(rf'^(\*?\*?)({ch}\.\d+)\.\s*(.*)', chunk.strip(), re.DOTALL)
-            if not label_match:
-                continue
-            stars, ex_str, raw_body = label_match.groups()
-            
-            # Difficulty mapping
-            if stars == "**":
-                diff = 5
-                is_diff = True
-                tier = "Advanced / DN & HD"
-            elif stars == "*":
-                diff = 4
-                is_diff = True
-                tier = "Advanced / Credit+"
-            else:
-                diff = 3
-                is_diff = False
-                tier = "Textbook Exercise"
-
-            cleaned_prompt = clean_exercise_text(raw_body)
-            if not cleaned_prompt:
-                cleaned_prompt = f"Exercise {ex_str} from Section {cfg['section']} of Thanh Tran's Lecture Notes."
-
-            title_text = generate_title(ex_str, cleaned_prompt)
-
-            ex_id = f"book-ch{ch:02d}-ex{ex_str.replace('.', '-')}"
-            filename = f"{ex_id}.md"
-            filepath = os.path.join(QUESTIONS_DIR, filename)
-
-            frontmatter = {
-                "id": ex_id,
-                "number": current_number,
-                "title": f"Exercise {ex_str}: {title_text}",
-                "week": cfg["week"],
-                "topic": f"Ch {ch}: {cfg['name']}",
-                "tier": tier,
-                "difficulty": diff,
-                "isDifficult": is_diff,
-                "isNonExaminable": False,
-                "status": "Unattempted",
-                "concepts": [cfg["concept"]],
-                "source": f"Lecture Notes Ch {ch}",
-                "starred": False,
-                "createdAt": "2026-11-07T00:00:00.000Z",
-                "updatedAt": "2026-11-07T00:00:00.000Z"
-            }
-
-            content = f"""---
-{json.dumps(frontmatter, indent=2)}
----
-
-{cleaned_prompt}
-
-<!-- split:hints -->
-*Refer to Section {cfg['section']} and the relevant definitions/theorems in Chapter {ch} of the Lecture Notes.*
-
-<!-- split:solution -->
+REPO_ROOT = Path(__file__).resolve().parent.parent
+COURSE_DIR = REPO_ROOT / "courses" / "MATH3051"
+DATASET_PATH = COURSE_DIR / "textbook_exercises.json"
+QUESTIONS_DIR = COURSE_DIR / "questions"
 
 
-<!-- split:official -->
-*Exercise {ex_str} from Section {cfg['section']} (Chapter {ch}: {cfg['name']}). Check the corresponding domain concept cheat sheet `{cfg['concept']}` for full theory references.*
-"""
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(content)
+def extract_existing_user_solution(filepath: Path) -> str:
+    """Preserve any non-empty user solution already written in an existing question file."""
+    if not filepath.exists():
+        return ""
+    try:
+        text = filepath.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(
+        r"<!--\s*split:solution\s*-->(.*?)<!--\s*split:official\s*-->",
+        text,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if not m:
+        return ""
+    return m.group(1).strip()
 
-            current_number += 1
-            total_created += 1
 
-    print(f"\n==========================================")
-    print(f"SUCCESS: Created {total_created} textbook exercises!")
-    print(f"Total questions in MATH3051 now numbered up to Q{current_number - 1}")
-    print(f"==========================================")
+def extract_existing_section(filepath: Path, section_name: str) -> str:
+    """Extract an existing hints or official section if already customized."""
+    if not filepath.exists():
+        return ""
+    try:
+        text = filepath.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if section_name == "hints":
+        m = re.search(
+            r"<!--\s*split:hints\s*-->(.*?)<!--\s*split:solution\s*-->",
+            text,
+            re.DOTALL | re.IGNORECASE,
+        )
+    else:
+        m = re.search(
+            r"<!--\s*split:official\s*-->(.*)$",
+            text,
+            re.DOTALL | re.IGNORECASE,
+        )
+    return m.group(1).strip() if m else ""
+
+
+def main() -> int:
+    if not DATASET_PATH.exists():
+        print(
+            f"ERROR: Canonical exercise dataset not found at:\n  {DATASET_PATH}\n"
+            "This file is local/gitignored under courses/MATH3051/ to keep university IP out of Git.",
+            file=sys.stderr,
+        )
+        return 1
+
+    with DATASET_PATH.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    exercises = raw["exercises"] if isinstance(raw, dict) and "exercises" in raw else raw
+    if not isinstance(exercises, list) or not exercises:
+        print("ERROR: textbook_exercises.json must contain a non-empty list of exercises.", file=sys.stderr)
+        return 1
+
+    QUESTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    written = 0
+    preserved_solutions = 0
+
+    for item in sorted(exercises, key=lambda x: x["number"]):
+        ex_id = item["id"]
+        filepath = QUESTIONS_DIR / f"{ex_id}.md"
+
+        existing_user_sol = extract_existing_user_solution(filepath)
+        if existing_user_sol:
+            preserved_solutions += 1
+
+        ch = item["chapter"]
+        ex_str = item["ex"]
+        section = item.get("section", f"{ch}.x")
+        concepts = item["concepts"]
+        primary_concept = concepts[0] if concepts else "metric-topological-foundations"
+
+        # Preserve customized hints/official if present, otherwise use standard placeholders
+        existing_hints = extract_existing_section(filepath, "hints")
+        hints_text = (
+            item.get("hints")
+            or existing_hints
+            or f"*Refer to Section {section} and the relevant definitions/theorems in Chapter {ch} of the Lecture Notes.*"
+        )
+
+        existing_official = extract_existing_section(filepath, "official")
+        chapter_title = item.get("chapterTitle") or item["topic"].split(":", 1)[-1].strip()
+        official_text = (
+            item.get("official")
+            or existing_official
+            or f"*Exercise {ex_str} from Section {section} (Chapter {ch}: {chapter_title}). Check the corresponding domain concept cheat sheet `{primary_concept}` for full theory references.*"
+        )
+
+        frontmatter = {
+            "id": ex_id,
+            "number": item["number"],
+            "title": item["title"],
+            "week": item["week"],
+            "topic": item["topic"],
+            "tier": item["tier"],
+            "difficulty": item["difficulty"],
+            "isDifficult": bool(item["isDifficult"]),
+            "isNonExaminable": bool(item.get("isNonExaminable", False)),
+            "status": item.get("status", "Unattempted"),
+            "concepts": concepts,
+            "source": item["source"],
+            "starred": bool(item.get("starred", False)),
+            "createdAt": item.get("createdAt", "2026-11-07T00:00:00.000Z"),
+            "updatedAt": item.get("updatedAt", "2026-11-28T00:00:00.000Z"),
+        }
+
+        sol_block = f"{existing_user_sol}\n\n" if existing_user_sol else "\n\n"
+        content = (
+            "---\n"
+            f"{json.dumps(frontmatter, indent=2, ensure_ascii=False)}\n"
+            "---\n\n"
+            f"{item['prompt'].strip()}\n\n"
+            "<!-- split:hints -->\n"
+            f"{hints_text}\n\n"
+            "<!-- split:solution -->\n"
+            f"{sol_block}"
+            "<!-- split:official -->\n"
+            f"{official_text}\n"
+        )
+
+        filepath.write_text(content, encoding="utf-8", newline="\n")
+        written += 1
+
+    print("==========================================")
+    print(f"SUCCESS: Wrote {written} clean MATH3051 textbook exercises!")
+    print(f"Preserved {preserved_solutions} existing user solution(s).")
+    print("==========================================")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
