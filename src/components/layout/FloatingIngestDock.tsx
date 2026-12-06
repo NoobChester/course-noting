@@ -162,7 +162,7 @@ export function FloatingIngestDock() {
 
           <div className="flex items-center gap-1">
             <Link
-              href={`/?course=${encodeURIComponent(session.courseId)}`}
+              href={`/ingestion?course=${encodeURIComponent(session.courseId)}`}
               onClick={() => setDockOpen(false)}
               title="Open Ingestion Workspace"
               className="px-2 py-1 rounded-md text-[11px] font-semibold text-cyan-300 hover:text-white hover:bg-zinc-800 transition flex items-center gap-1"
@@ -210,7 +210,7 @@ export function FloatingIngestDock() {
 
               <div className="flex gap-2">
                 <Link
-                  href={`/?course=${encodeURIComponent(session.courseId)}#raw-inspector`}
+                  href={`/ingestion?course=${encodeURIComponent(session.courseId)}#raw-inspector`}
                   onClick={() => setDockOpen(false)}
                   className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-900/40 transition"
                 >

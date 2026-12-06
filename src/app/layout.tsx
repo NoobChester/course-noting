@@ -7,8 +7,8 @@ import { SmartResumeBanner } from "@/components/layout/SmartResumeBanner";
 import { FloatingIngestDock } from "@/components/layout/FloatingIngestDock";
 
 export const metadata: Metadata = {
-  title: "Course Noting — Lecture Ingestion Studio",
-  description: "Pre-AI Echo360 lecture downloader, course material extractor, and raw media inspector."
+  title: "Course Noting — Course Workspaces & Study Studio",
+  description: "Course workspaces, concepts & practice study hub, and Echo360 lecture ingestion studio."
 };
 
 export default function RootLayout({

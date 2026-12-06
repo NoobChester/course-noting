@@ -135,19 +135,23 @@ export function Navbar() {
     setMobileMenuOpen(false);
     window.dispatchEvent(new CustomEvent("cn_active_course_change", { detail: { courseId: c.id } }));
     const encoded = encodeURIComponent(c.id);
-    if (pathname === "/" || pathname.startsWith("/concepts") || pathname.startsWith("/questions")) {
+    if (
+      pathname.startsWith("/ingestion") ||
+      pathname.startsWith("/concepts") ||
+      pathname.startsWith("/questions")
+    ) {
       router.replace(`${pathname}?course=${encoded}`);
     } else {
-      router.push(`/?course=${encoded}`);
+      router.push(`/concepts?course=${encoded}`);
     }
   };
 
   const courseQuery = activeCourse.id ? `?course=${encodeURIComponent(activeCourse.id)}` : "";
   const navLinks = [
-    { href: "/", matchPath: "/", label: "Ingestion", icon: Download },
+    { href: "/", matchPath: "/", label: "Courses", icon: GraduationCap },
+    { href: `/ingestion${courseQuery}`, matchPath: "/ingestion", label: "Ingestion", icon: Download },
     { href: `/concepts${courseQuery}`, matchPath: "/concepts", label: "Concepts", icon: BookOpen },
-    { href: `/questions${courseQuery}`, matchPath: "/questions", label: "Questions", icon: Layers },
-    { href: "/courses", matchPath: "/courses", label: "Courses", icon: GraduationCap }
+    { href: `/questions${courseQuery}`, matchPath: "/questions", label: "Questions", icon: Layers }
   ];
 
   return (
@@ -203,7 +207,7 @@ export function Navbar() {
 
                 <div className="pt-2 mt-2 border-t border-zinc-800">
                   <Link
-                    href="/courses"
+                    href="/"
                     onClick={() => setIsDropdownOpen(false)}
                     className="w-full p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
                   >
@@ -247,7 +251,9 @@ export function Navbar() {
               {navLinks.map((item) => {
                 const Icon = item.icon;
                 const isActive =
-                  item.matchPath === "/" ? pathname === "/" : pathname.startsWith(item.matchPath);
+                  item.matchPath === "/"
+                    ? pathname === "/" || pathname.startsWith("/courses")
+                    : pathname.startsWith(item.matchPath);
                 return (
                   <Link
                     key={item.matchPath}
@@ -327,7 +333,9 @@ export function Navbar() {
               {navLinks.map((item) => {
                 const Icon = item.icon;
                 const isActive =
-                  item.matchPath === "/" ? pathname === "/" : pathname.startsWith(item.matchPath);
+                  item.matchPath === "/"
+                    ? pathname === "/" || pathname.startsWith("/courses")
+                    : pathname.startsWith(item.matchPath);
                 return (
                   <Link
                     key={item.matchPath}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   BookOpen,
@@ -94,6 +95,7 @@ export function SaveLoadModal({
   activeCourseId,
   initialTab = "selective"
 }: SaveLoadModalProps) {
+  const router = useRouter();
   const { isLocal, isStatic, isChecking } = useRuntimeMode();
   const cleanCourseId = sanitizeCourseId(activeCourseId) || "sample1001";
 
@@ -428,9 +430,12 @@ export function SaveLoadModal({
     setLoading(false);
 
     if (res.success) {
+      const targetCourse = res.courseId || cleanCourseId;
       setStatusMessage({ type: "success", text: res.message });
       setRefreshTick((t) => t + 1);
-      notifyWorkspacesChanged(res.courseId || undefined);
+      notifyWorkspacesChanged(targetCourse);
+      onClose();
+      router.push(`/concepts?course=${encodeURIComponent(targetCourse)}`);
     } else {
       setStatusMessage({ type: "error", text: res.message });
     }
@@ -468,9 +473,12 @@ export function SaveLoadModal({
       if (!res.success) {
         throw new Error(res.message);
       }
+      const targetCourse = res.courseId || cleanCourseId;
       setStatusMessage({ type: "success", text: res.message });
       setRefreshTick((t) => t + 1);
-      notifyWorkspacesChanged(res.courseId || undefined);
+      notifyWorkspacesChanged(targetCourse);
+      onClose();
+      router.push(`/concepts?course=${encodeURIComponent(targetCourse)}`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to import .cnpack file.";
       setStatusMessage({ type: "error", text: msg });

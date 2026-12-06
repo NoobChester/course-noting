@@ -1,16 +1,16 @@
 import React, { Suspense } from "react";
-import { IngestionWorkspace } from "@/components/ingestion/IngestionWorkspace";
+import { CoursesWorkspace } from "@/components/courses/CoursesWorkspace";
 
 export default function HomePage() {
   return (
     <Suspense
       fallback={
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 text-sm text-zinc-400">
-          Loading lecture ingestion workspace...
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 text-sm text-zinc-400">
+          Loading course workspaces...
         </div>
       }
     >
-      <IngestionWorkspace />
+      <CoursesWorkspace />
     </Suspense>
   );
 }

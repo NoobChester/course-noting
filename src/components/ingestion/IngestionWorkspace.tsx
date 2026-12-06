@@ -1093,7 +1093,7 @@ export function IngestionWorkspace() {
           </button>
 
           <Link
-            href="/courses"
+            href="/"
             className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold flex items-center gap-1.5 transition"
           >
             <GraduationCap className="w-3.5 h-3.5 text-indigo-400" />
