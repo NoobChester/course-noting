@@ -29,6 +29,7 @@ import {
   updateCourseMetadata
 } from "@/lib/pack-loader";
 import { useRuntimeMode } from "@/lib/runtime-mode";
+import { EmojiSymbolPicker } from "@/components/ui/EmojiSymbolPicker";
 
 function splitTermAndYear(term?: string, year?: string): { term: string; year: string } {
   const cleanYear = (year || "").trim();
@@ -73,6 +74,7 @@ export function CoursesWorkspace() {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [createSymbol, setCreateSymbol] = useState("📚");
   const [term, setTerm] = useState("Term 1");
   const [year, setYear] = useState("2026");
   const [institution, setInstitution] = useState("UNSW");
@@ -199,7 +201,7 @@ export function CoursesWorkspace() {
       year: formattedPeriod.year,
       institution: institution.trim() || undefined,
       echo360SectionUrl: echo360SectionUrl.trim() || undefined,
-      logoSymbol: "📚",
+      logoSymbol: createSymbol.trim() || "📚",
       description: `${trimmedName} (${trimmedCode})`
     };
 
@@ -220,6 +222,7 @@ export function CoursesWorkspace() {
       setShowCreateForm(false);
       setCode("");
       setName("");
+      setCreateSymbol("📚");
       setEcho360SectionUrl("");
       setStatusMessage({ type: "success", text: `Created course folder for ${created.code}.` });
       window.dispatchEvent(new CustomEvent("cn_active_course_change", { detail: { courseId: created.id } }));
@@ -416,16 +419,30 @@ export function CoursesWorkspace() {
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-zinc-300">Course Title *</label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Higher Differential Geometry"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="space-y-1 sm:col-span-3">
+                <label className="text-xs font-semibold text-zinc-300">Course Title *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Higher Differential Geometry"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-zinc-300">Symbol</label>
+                <EmojiSymbolPicker
+                  value={createSymbol}
+                  onChange={setCreateSymbol}
+                  disabled={creating}
+                  align="right"
+                  triggerClassName="!bg-zinc-950"
+                  ariaLabel="Choose symbol for new course"
+                />
+              </div>
             </div>
 
             <div className="space-y-1">
@@ -659,9 +676,9 @@ export function CoursesWorkspace() {
           />
           <form
             onSubmit={handleSaveEdit}
-            className="relative z-10 w-full max-w-lg rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden"
+            className="relative z-10 w-full max-w-lg rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-visible"
           >
-            <div className="px-6 py-4 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between gap-3">
+            <div className="px-6 py-4 border-b border-zinc-800 bg-zinc-900/50 rounded-t-2xl flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-zinc-100 flex items-center gap-2">
                   <span>Edit Course Metadata</span>
@@ -702,12 +719,12 @@ export function CoursesWorkspace() {
 
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-zinc-300">Symbol</label>
-                  <input
-                    type="text"
+                  <EmojiSymbolPicker
                     value={editSymbol}
-                    onChange={(e) => setEditSymbol(e.target.value)}
-                    placeholder="📚"
-                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 text-center font-mono focus:outline-none focus:border-indigo-500"
+                    onChange={setEditSymbol}
+                    disabled={savingEdit}
+                    align="right"
+                    ariaLabel="Choose symbol for course"
                   />
                 </div>
               </div>
@@ -773,7 +790,7 @@ export function CoursesWorkspace() {
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-zinc-800 bg-zinc-900/30 flex justify-end gap-2">
+            <div className="px-6 py-4 border-t border-zinc-800 bg-zinc-900/30 rounded-b-2xl flex justify-end gap-2">
               <button
                 type="button"
                 disabled={savingEdit}
