@@ -22,8 +22,10 @@ export interface CourseCatalogItem {
   name: string;
   institution?: string;
   term?: string;
+  year?: string;
   logoSymbol?: string;
   description?: string;
+  echo360SectionUrl?: string;
   questionCount: number;
   conceptCount: number;
   lectureCount: number;
@@ -34,7 +36,45 @@ export interface CourseCatalogItem {
 const STORAGE_ACTIVE_COURSE = "math_active_course";
 const STORAGE_CUSTOM_PACKS_PREFIX = "cn_custom_pack_";
 const STORAGE_CUSTOM_COURSES_LIST = "cn_custom_courses_list";
+const STORAGE_COURSE_META_OVERRIDES = "cn_course_meta_overrides";
 const STORAGE_LAYER2_ENABLED = "cn_layer2_enabled";
+
+/** Check if a course exists in browser localStorage (imported or created client-side) */
+export function isBrowserStoredCourse(courseId: string): boolean {
+  if (typeof window === "undefined") return false;
+  const cleanId = courseId.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!cleanId) return false;
+  if (getCustomCourseList().some((c) => c.id.toLowerCase().replace(/[^a-z0-9]/g, "") === cleanId)) {
+    return true;
+  }
+  return localStorage.getItem(`${STORAGE_CUSTOM_PACKS_PREFIX}${cleanId}_base`) !== null;
+}
+
+/** Read per-course metadata overrides saved in browser localStorage */
+export function getCourseMetaOverrides(): Record<string, Partial<CourseMeta>> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_COURSE_META_OVERRIDES);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, Partial<CourseMeta>>) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Apply any localStorage metadata overrides to a CourseMeta object */
+export function applyCourseMetaOverride(course: CourseMeta): CourseMeta {
+  const cleanId = (course.id || course.code || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!cleanId) return course;
+  const override = getCourseMetaOverrides()[cleanId];
+  if (!override) return course;
+  return {
+    ...course,
+    ...override,
+    id: course.id,
+    code: course.code
+  };
+}
 
 /** Get list of user-created custom courses from localStorage */
 export function getCustomCourseList(): CourseMeta[] {
@@ -59,19 +99,28 @@ export function saveCustomCourse(meta: CourseMeta, basePack: CourseBasePack) {
 }
 
 /** Delete a course both from localStorage and filesystem (Local Studio) */
-export async function deleteCourse(courseId: string): Promise<{ success: boolean; error?: string }> {
+export async function deleteCourse(
+  courseId: string,
+  opts?: { isLocal?: boolean }
+): Promise<{ success: boolean; error?: string }> {
   const cleanId = courseId.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (cleanId === "sample1001") {
     return { success: false, error: "The default demo course (SAMPLE1001) is protected and cannot be deleted." };
   }
 
-  // 1. Clean localStorage custom packs
+  // 1. Clean localStorage custom packs and metadata overrides
   if (typeof window !== "undefined") {
     try {
       localStorage.removeItem(`${STORAGE_CUSTOM_PACKS_PREFIX}${cleanId}_base`);
       localStorage.removeItem(`${STORAGE_CUSTOM_PACKS_PREFIX}${cleanId}_lectures`);
       const existing = getCustomCourseList().filter((c) => c.id.toLowerCase() !== cleanId);
       localStorage.setItem(STORAGE_CUSTOM_COURSES_LIST, JSON.stringify(existing));
+
+      const overrides = getCourseMetaOverrides();
+      if (overrides[cleanId]) {
+        delete overrides[cleanId];
+        localStorage.setItem(STORAGE_COURSE_META_OVERRIDES, JSON.stringify(overrides));
+      }
 
       if (getActiveCourseId().toLowerCase() === cleanId) {
         setActiveCourseId("sample1001");
@@ -80,7 +129,8 @@ export async function deleteCourse(courseId: string): Promise<{ success: boolean
   }
 
   // 2. Local Studio API call
-  if (isLocalStudio()) {
+  const shouldCallLocalApi = opts?.isLocal ?? isLocalStudio();
+  if (shouldCallLocalApi) {
     try {
       const res = await fetch(`/api/courses?course=${encodeURIComponent(cleanId)}`, {
         method: "DELETE"
@@ -89,12 +139,106 @@ export async function deleteCourse(courseId: string): Promise<{ success: boolean
       if (!res.ok) {
         return { success: false, error: data.error || "Failed to delete course from server" };
       }
-    } catch (err: any) {
-      return { success: false, error: err.message || "Network error deleting course" };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Network error deleting course";
+      return { success: false, error: msg };
     }
   }
 
   return { success: true };
+}
+
+/** Update course metadata in Local Studio (disk) and/or browser localStorage */
+export async function updateCourseMetadata(
+  courseId: string,
+  updates: Partial<CourseMeta>,
+  opts?: { isLocal?: boolean }
+): Promise<{ success: boolean; course?: CourseMeta; error?: string }> {
+  const cleanId = courseId.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!cleanId) {
+    return { success: false, error: "Invalid course ID." };
+  }
+
+  const sanitizedUpdates: Partial<CourseMeta> = {
+    ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+    ...(updates.institution !== undefined ? { institution: updates.institution.trim() || undefined } : {}),
+    ...(updates.term !== undefined ? { term: updates.term.trim() || undefined } : {}),
+    ...(updates.year !== undefined ? { year: updates.year.trim() || undefined } : {}),
+    ...(updates.logoSymbol !== undefined ? { logoSymbol: updates.logoSymbol.trim() || "📚" } : {}),
+    ...(updates.description !== undefined ? { description: updates.description.trim() || undefined } : {}),
+    ...(updates.echo360SectionUrl !== undefined
+      ? { echo360SectionUrl: updates.echo360SectionUrl.trim() || undefined }
+      : {})
+  };
+
+  let updatedCourse: CourseMeta | undefined;
+  const shouldCallLocalApi = opts?.isLocal ?? isLocalStudio();
+
+  if (shouldCallLocalApi) {
+    try {
+      const res = await fetch("/api/courses", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: cleanId, ...sanitizedUpdates })
+      });
+      const data = (await res.json()) as { success?: boolean; course?: CourseMeta; error?: string };
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to update course metadata" };
+      }
+      updatedCourse = data.course;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Network error updating course metadata";
+      return { success: false, error: msg };
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      // Update custom courses list if present
+      const customList = getCustomCourseList();
+      const idx = customList.findIndex(
+        (c) => c.id.toLowerCase().replace(/[^a-z0-9]/g, "") === cleanId
+      );
+      if (idx >= 0) {
+        const merged = { ...customList[idx], ...sanitizedUpdates, ...(updatedCourse || {}) };
+        customList[idx] = merged;
+        localStorage.setItem(STORAGE_CUSTOM_COURSES_LIST, JSON.stringify(customList));
+        updatedCourse = merged;
+      }
+
+      // Update custom base pack course metadata if present
+      const baseKey = `${STORAGE_CUSTOM_PACKS_PREFIX}${cleanId}_base`;
+      const baseRaw = localStorage.getItem(baseKey);
+      if (baseRaw) {
+        const basePack = JSON.parse(baseRaw) as CourseBasePack;
+        basePack.course = {
+          ...basePack.course,
+          ...sanitizedUpdates,
+          ...(updatedCourse || {})
+        };
+        localStorage.setItem(baseKey, JSON.stringify(basePack));
+        updatedCourse = basePack.course;
+      }
+
+      // Persist browser-side override so bundled static courses reflect edits too
+      if (!shouldCallLocalApi) {
+        const overrides = getCourseMetaOverrides();
+        overrides[cleanId] = {
+          ...(overrides[cleanId] || {}),
+          ...sanitizedUpdates
+        };
+        localStorage.setItem(STORAGE_COURSE_META_OVERRIDES, JSON.stringify(overrides));
+      } else {
+        const overrides = getCourseMetaOverrides();
+        if (overrides[cleanId]) {
+          delete overrides[cleanId];
+          localStorage.setItem(STORAGE_COURSE_META_OVERRIDES, JSON.stringify(overrides));
+        }
+      }
+    } catch {}
+  }
+
+  return { success: true, course: updatedCourse };
 }
 
 /** Append or update a single question in a custom course's base pack in localStorage */
@@ -159,7 +303,7 @@ export function getBasePath(): string {
 
 /** Fetch the pre-bundled course catalog */
 export async function getCourseCatalog(): Promise<CourseCatalogItem[]> {
-  const customItems: CourseCatalogItem[] = getCustomCourseList().map((c) => {
+    const customItems: CourseCatalogItem[] = getCustomCourseList().map((c) => {
     let qCount = 0;
     try {
       const packRaw = localStorage.getItem(`${STORAGE_CUSTOM_PACKS_PREFIX}${c.id.toLowerCase()}_base`);
@@ -174,8 +318,10 @@ export async function getCourseCatalog(): Promise<CourseCatalogItem[]> {
       name: c.name,
       institution: c.institution,
       term: c.term,
+      year: c.year,
       logoSymbol: c.logoSymbol || "📚",
       description: c.description || "",
+      echo360SectionUrl: c.echo360SectionUrl,
       questionCount: qCount,
       conceptCount: 0,
       lectureCount: 0,
@@ -207,9 +353,11 @@ export async function getCourseCatalog(): Promise<CourseCatalogItem[]> {
     const seen = new Set<string>();
     const merged: CourseCatalogItem[] = [];
     for (const item of [...customItems, ...staticCatalog]) {
-      if (!seen.has(item.id.toLowerCase())) {
-        seen.add(item.id.toLowerCase());
-        merged.push(item);
+      const cleanId = item.id.toLowerCase();
+      if (!seen.has(cleanId)) {
+        seen.add(cleanId);
+        const overridden = applyCourseMetaOverride(item);
+        merged.push({ ...item, ...overridden });
       }
     }
     return merged;
@@ -231,7 +379,7 @@ export async function getCourseCatalog(): Promise<CourseCatalogItem[]> {
         hasBasePack: true,
         hasLecturePack: true
       }
-    ];
+    ].map((item) => ({ ...item, ...applyCourseMetaOverride(item) }));
   }
 }
 
@@ -269,7 +417,8 @@ export async function fetchBasePack(courseId: string): Promise<CourseBasePack | 
     const custom = localStorage.getItem(`${STORAGE_CUSTOM_PACKS_PREFIX}${cleanId}_base`);
     if (custom) {
       try {
-        return JSON.parse(custom) as CourseBasePack;
+        const parsed = JSON.parse(custom) as CourseBasePack;
+        return { ...parsed, course: applyCourseMetaOverride(parsed.course) };
       } catch (e) {
         console.error("Failed to parse custom base pack:", e);
       }
@@ -280,7 +429,8 @@ export async function fetchBasePack(courseId: string): Promise<CourseBasePack | 
   try {
     const res = await fetch(`${getBasePath()}/data/${cleanId}_base.json`, { cache: "no-cache" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    const parsed = (await res.json()) as CourseBasePack;
+    return { ...parsed, course: applyCourseMetaOverride(parsed.course) };
   } catch (err) {
     console.error(`Failed to load base pack for ${courseId}:`, err);
     return null;

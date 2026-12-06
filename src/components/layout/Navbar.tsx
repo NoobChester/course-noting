@@ -72,8 +72,12 @@ export function Navbar() {
           id: c.id,
           code: c.code,
           name: c.name,
+          institution: c.institution,
+          term: c.term,
+          year: c.year,
           logoSymbol: c.logoSymbol || "📚",
-          description: c.description
+          description: c.description,
+          echo360SectionUrl: c.echo360SectionUrl
         }));
       } catch {
         list = [DEFAULT_COURSE];

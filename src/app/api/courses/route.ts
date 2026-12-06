@@ -36,6 +36,7 @@ export async function POST(req: Request) {
       code: courseFolder,
       logoSymbol: body.logoSymbol || "📚",
       term: body.term || "T1, 2027",
+      ...(body.year ? { year: body.year } : {}),
       institution: body.institution || "UNSW"
     };
 
@@ -46,6 +47,144 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("Error creating course:", err);
     return NextResponse.json({ error: "Failed to create course" }, { status: 500 });
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const body = (await req.json()) as Partial<CourseMeta>;
+    const rawIdentifier = body.id || body.code;
+    if (!rawIdentifier) {
+      return NextResponse.json({ error: "Course id or code is required" }, { status: 400 });
+    }
+
+    const cleanId = rawIdentifier.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const cleanCode = rawIdentifier.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+    let matchedDir: string | null = null;
+    let existingCourse: CourseMeta | null = null;
+
+    try {
+      const entries = await fs.readdir(COURSES_BASE_DIR, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const folderPath = path.join(COURSES_BASE_DIR, entry.name);
+        const cfgPath = path.join(folderPath, "course.json");
+        let cfg: CourseMeta | null = null;
+        try {
+          const raw = await fs.readFile(cfgPath, "utf-8");
+          cfg = JSON.parse(raw) as CourseMeta;
+        } catch {
+          // Fallback to folder name matching
+        }
+
+        const entryId = (cfg?.id || entry.name).toLowerCase().replace(/[^a-z0-9]/g, "");
+        const entryCode = (cfg?.code || entry.name).toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (entryId === cleanId || entryCode === cleanCode) {
+          matchedDir = folderPath;
+          existingCourse = cfg || {
+            id: entryId,
+            code: entryCode,
+            name: entryCode,
+            logoSymbol: "📚"
+          };
+          break;
+        }
+      }
+    } catch {
+      // courses/ directory unavailable
+    }
+
+    if (!matchedDir || !existingCourse) {
+      return NextResponse.json(
+        { error: `Course folder for ${cleanCode} not found under courses/` },
+        { status: 404 }
+      );
+    }
+
+    const nextName = body.name !== undefined ? body.name.trim() : existingCourse.name;
+    if (!nextName) {
+      return NextResponse.json({ error: "Course name cannot be empty" }, { status: 400 });
+    }
+
+    const updatedCourse: CourseMeta = {
+      ...existingCourse,
+      name: nextName,
+      institution:
+        body.institution !== undefined
+          ? body.institution.trim() || undefined
+          : existingCourse.institution,
+      term: body.term !== undefined ? body.term.trim() || undefined : existingCourse.term,
+      year: body.year !== undefined ? body.year.trim() || undefined : existingCourse.year,
+      logoSymbol:
+        body.logoSymbol !== undefined
+          ? body.logoSymbol.trim() || "📚"
+          : existingCourse.logoSymbol || "📚",
+      description:
+        body.description !== undefined
+          ? body.description.trim() || undefined
+          : existingCourse.description,
+      echo360SectionUrl:
+        body.echo360SectionUrl !== undefined
+          ? body.echo360SectionUrl.trim() || undefined
+          : existingCourse.echo360SectionUrl
+    };
+
+    await fs.writeFile(
+      path.join(matchedDir, "course.json"),
+      JSON.stringify(updatedCourse, null, 2),
+      "utf-8"
+    );
+
+    // Sync public/data bundles & catalogs if present
+    const publicDataDir = path.join(process.cwd(), "public", "data");
+    const basePackPath = path.join(publicDataDir, `${cleanId}_base.json`);
+    try {
+      const baseRaw = await fs.readFile(basePackPath, "utf-8");
+      const baseJson = JSON.parse(baseRaw) as { course?: CourseMeta };
+      if (baseJson && typeof baseJson === "object") {
+        baseJson.course = updatedCourse;
+        await fs.writeFile(basePackPath, JSON.stringify(baseJson, null, 2), "utf-8");
+      }
+    } catch {}
+
+    for (const catalogFile of ["catalog.json", "catalog.local.json"]) {
+      const catPath = path.join(publicDataDir, catalogFile);
+      try {
+        const raw = await fs.readFile(catPath, "utf-8");
+        const list = JSON.parse(raw) as Array<Record<string, unknown>>;
+        if (Array.isArray(list)) {
+          let changed = false;
+          const nextList = list.map((item) => {
+            const itemId = String(item.id || "").toLowerCase();
+            const itemCode = String(item.code || "").toUpperCase();
+            if (itemId === cleanId || itemCode === cleanCode) {
+              changed = true;
+              return {
+                ...item,
+                name: updatedCourse.name,
+                institution: updatedCourse.institution || "",
+                term: updatedCourse.term || "",
+                year: updatedCourse.year,
+                logoSymbol: updatedCourse.logoSymbol || "📚",
+                description: updatedCourse.description || "",
+                echo360SectionUrl: updatedCourse.echo360SectionUrl
+              };
+            }
+            return item;
+          });
+          if (changed) {
+            await fs.writeFile(catPath, JSON.stringify(nextList, null, 2), "utf-8");
+          }
+        }
+      } catch {}
+    }
+
+    return NextResponse.json({ success: true, course: updatedCourse });
+  } catch (err: unknown) {
+    console.error("Error updating course metadata:", err);
+    const msg = err instanceof Error ? err.message : "Failed to update course metadata";
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
 

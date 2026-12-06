@@ -15,16 +15,52 @@ import {
   Globe,
   Terminal,
   Database,
-  Download
+  Download,
+  Pencil,
+  X
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import {
   deleteCourse,
   getActiveCourseId,
   getCourseCatalog,
-  setActiveCourseId
+  isBrowserStoredCourse,
+  setActiveCourseId,
+  updateCourseMetadata
 } from "@/lib/pack-loader";
 import { useRuntimeMode } from "@/lib/runtime-mode";
+
+function splitTermAndYear(term?: string, year?: string): { term: string; year: string } {
+  const cleanYear = (year || "").trim();
+  const cleanTerm = (term || "").trim();
+  if (cleanYear) {
+    const stripped = cleanTerm.replace(new RegExp(`[,\\s]+${cleanYear}$`), "").trim();
+    return { term: stripped === cleanYear ? "" : stripped, year: cleanYear };
+  }
+  const match = cleanTerm.match(/^(.*?)[,\s]+(20\d{2})$/);
+  if (match) {
+    return { term: match[1].trim(), year: match[2] };
+  }
+  if (/^20\d{2}$/.test(cleanTerm)) {
+    return { term: "", year: cleanTerm };
+  }
+  return { term: cleanTerm, year: "" };
+}
+
+function formatTermAndYear(term: string, year: string): { term?: string; year?: string } {
+  const t = term.trim();
+  const y = year.trim();
+  if (t && y) {
+    return { term: t.includes(y) ? t : `${t}, ${y}`, year: y };
+  }
+  if (t) {
+    return { term: t, year: undefined };
+  }
+  if (y) {
+    return { term: y, year: y };
+  }
+  return { term: undefined, year: undefined };
+}
 
 /** Course Workspaces landing view for selecting, creating, and managing courses. */
 export function CoursesWorkspace() {
@@ -37,10 +73,21 @@ export function CoursesWorkspace() {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
-  const [term, setTerm] = useState("Term 1, 2026");
+  const [term, setTerm] = useState("Term 1");
+  const [year, setYear] = useState("2026");
   const [institution, setInstitution] = useState("UNSW");
   const [echo360SectionUrl, setEcho360SectionUrl] = useState("");
   const [creating, setCreating] = useState(false);
+
+  const [editingCourse, setEditingCourse] = useState<CourseMeta | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editInstitution, setEditInstitution] = useState("");
+  const [editTerm, setEditTerm] = useState("");
+  const [editYear, setEditYear] = useState("");
+  const [editSymbol, setEditSymbol] = useState("📚");
+  const [editEcho360Url, setEditEcho360Url] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -71,8 +118,10 @@ export function CoursesWorkspace() {
           name: c.name,
           institution: c.institution || "",
           term: c.term || "",
+          year: c.year,
           logoSymbol: c.logoSymbol || "📚",
-          description: c.description
+          description: c.description,
+          echo360SectionUrl: c.echo360SectionUrl
         }));
       } catch {
         list = [];
@@ -141,11 +190,13 @@ export function CoursesWorkspace() {
     setStatusMessage(null);
     const courseId = trimmedCode.toLowerCase();
 
+    const formattedPeriod = formatTermAndYear(term, year);
     const payload: CourseMeta = {
       id: courseId,
       code: trimmedCode,
       name: trimmedName,
-      term: term.trim() || undefined,
+      term: formattedPeriod.term,
+      year: formattedPeriod.year,
       institution: institution.trim() || undefined,
       echo360SectionUrl: echo360SectionUrl.trim() || undefined,
       logoSymbol: "📚",
@@ -182,10 +233,11 @@ export function CoursesWorkspace() {
   };
 
   const handleDeleteCourse = async (course: CourseMeta) => {
-    if (!isLocal) return;
+    const canDeleteBrowser = isBrowserStoredCourse(course.id);
+    if (!isLocal && !canDeleteBrowser) return;
     setDeletingId(course.id);
     setStatusMessage(null);
-    const res = await deleteCourse(course.id);
+    const res = await deleteCourse(course.id, { isLocal });
     if (!res.success) {
       setStatusMessage({ type: "error", text: res.error || "Failed to delete course" });
       setDeletingId(null);
@@ -194,8 +246,67 @@ export function CoursesWorkspace() {
 
     setConfirmDeleteId(null);
     setDeletingId(null);
-    setStatusMessage({ type: "success", text: `Deleted course ${course.code}.` });
+    setStatusMessage({
+      type: "success",
+      text: isLocal
+        ? `Deleted course ${course.code}.`
+        : `Removed ${course.code} from browser storage.`
+    });
     window.dispatchEvent(new CustomEvent("cn_active_course_change", { detail: { courseId: getActiveCourseId() || "sample1001" } }));
+    window.dispatchEvent(new CustomEvent("cn_userdata_changed"));
+    await loadCourses();
+  };
+
+  const openEditModal = (course: CourseMeta) => {
+    const { term: splitTerm, year: splitYear } = splitTermAndYear(course.term, course.year);
+    setEditingCourse(course);
+    setEditName(course.name || "");
+    setEditInstitution(course.institution || "");
+    setEditTerm(splitTerm);
+    setEditYear(splitYear);
+    setEditSymbol(course.logoSymbol || "📚");
+    setEditEcho360Url(course.echo360SectionUrl || "");
+    setEditDescription(course.description || "");
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCourse) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setStatusMessage({ type: "error", text: "Course title is required." });
+      return;
+    }
+
+    setSavingEdit(true);
+    setStatusMessage(null);
+    const formattedPeriod = formatTermAndYear(editTerm, editYear);
+    const res = await updateCourseMetadata(
+      editingCourse.id,
+      {
+        name: trimmedName,
+        institution: editInstitution,
+        term: formattedPeriod.term,
+        year: formattedPeriod.year,
+        logoSymbol: editSymbol,
+        echo360SectionUrl: editEcho360Url,
+        description: editDescription
+      },
+      { isLocal }
+    );
+    setSavingEdit(false);
+
+    if (!res.success) {
+      setStatusMessage({ type: "error", text: res.error || "Failed to update course metadata." });
+      return;
+    }
+
+    const updatedCode = editingCourse.code;
+    const updatedId = editingCourse.id;
+    setEditingCourse(null);
+    setStatusMessage({ type: "success", text: `Updated metadata for ${updatedCode}.` });
+    window.dispatchEvent(new CustomEvent("cn_userdata_changed"));
+    window.dispatchEvent(new CustomEvent("cn_active_course_change", { detail: { courseId: updatedId } }));
     await loadCourses();
   };
 
@@ -318,17 +429,6 @@ export function CoursesWorkspace() {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-zinc-300">Term</label>
-              <input
-                type="text"
-                placeholder="Term 1, 2026"
-                value={term}
-                onChange={(e) => setTerm(e.target.value)}
-                className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            <div className="space-y-1">
               <label className="text-xs font-semibold text-zinc-300">Institution</label>
               <input
                 type="text"
@@ -337,6 +437,30 @@ export function CoursesWorkspace() {
                 onChange={(e) => setInstitution(e.target.value)}
                 className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
               />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-zinc-300">Term</label>
+                <input
+                  type="text"
+                  placeholder="Term 1"
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                  className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-zinc-300">Year</label>
+                <input
+                  type="text"
+                  placeholder="2026"
+                  value={year}
+                  onChange={(e) => setYear(e.target.value)}
+                  className="w-full p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 font-mono focus:outline-none focus:border-indigo-500"
+                />
+              </div>
             </div>
 
             <div className="space-y-1 sm:col-span-2">
@@ -386,7 +510,10 @@ export function CoursesWorkspace() {
           {courses.map((course) => {
             const isActive = course.id.toLowerCase() === activeId.toLowerCase();
             const isProtected = course.id.toLowerCase() === "sample1001" || course.code.toUpperCase() === "SAMPLE1001";
+            const isBrowserCourse = isBrowserStoredCourse(course.id);
+            const canDelete = !isProtected && (isLocal || isBrowserCourse);
             const confirmingDelete = confirmDeleteId === course.id;
+            const periodLabel = course.term || course.year || "";
 
             return (
               <div
@@ -421,8 +548,8 @@ export function CoursesWorkspace() {
 
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
                     {course.institution && <span>{course.institution}</span>}
-                    {course.institution && course.term && <span>•</span>}
-                    {course.term && <span>{course.term}</span>}
+                    {course.institution && periodLabel && <span>•</span>}
+                    {periodLabel && <span>{periodLabel}</span>}
                     {course.echo360SectionUrl && (
                       <>
                         <span>•</span>
@@ -435,7 +562,9 @@ export function CoursesWorkspace() {
                 {confirmingDelete ? (
                   <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 flex items-center justify-between gap-2 text-xs">
                     <span className="text-rose-200 font-medium">
-                      Delete <code className="font-mono">{course.code}</code> from disk?
+                      {isLocal
+                        ? <>Delete <code className="font-mono">{course.code}</code> from disk?</>
+                        : <>Remove <code className="font-mono">{course.code}</code> from browser storage?</>}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -478,31 +607,190 @@ export function CoursesWorkspace() {
                       </button>
                     </div>
 
-                    {!isProtected && (
-                      isStatic ? (
-                        <span
-                          title="Local Studio required to delete course folders"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-500"
-                        >
-                          <Lock className="w-3 h-3" />
-                          <span>Locked</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(course.id)}
-                          className="p-2 rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 transition cursor-pointer"
-                          title={`Delete ${course.code}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )
-                    )}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(course)}
+                        className="p-2 rounded-xl text-zinc-400 hover:text-indigo-300 hover:bg-indigo-950/40 transition cursor-pointer"
+                        title={`Edit ${course.code} metadata`}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+
+                      {!isProtected && (
+                        canDelete ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(course.id)}
+                            className="p-2 rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 transition cursor-pointer"
+                            title={
+                              isLocal
+                                ? `Delete ${course.code}`
+                                : `Remove ${course.code} from browser storage`
+                            }
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <span
+                            title="Bundled static course — Local Studio required to delete"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-500"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Locked</span>
+                          </span>
+                        )
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {editingCourse && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150 overflow-y-auto">
+          <div
+            className="fixed inset-0"
+            onClick={() => !savingEdit && setEditingCourse(null)}
+            aria-hidden="true"
+          />
+          <form
+            onSubmit={handleSaveEdit}
+            className="relative z-10 w-full max-w-lg rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-zinc-100 flex items-center gap-2">
+                  <span>Edit Course Metadata</span>
+                  <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-800/60">
+                    {editingCourse.code}
+                  </span>
+                </h2>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  {isLocal
+                    ? "Updates course.json on disk and local course bundles."
+                    : "Updates course metadata in browser storage."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditingCourse(null)}
+                aria-label="Close edit metadata modal"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="space-y-1 sm:col-span-3">
+                  <label className="text-xs font-semibold text-zinc-300">Course Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder="e.g. Higher Differential Geometry"
+                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-zinc-300">Symbol</label>
+                  <input
+                    type="text"
+                    value={editSymbol}
+                    onChange={(e) => setEditSymbol(e.target.value)}
+                    placeholder="📚"
+                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 text-center font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-zinc-300">Institution</label>
+                  <input
+                    type="text"
+                    value={editInstitution}
+                    onChange={(e) => setEditInstitution(e.target.value)}
+                    placeholder="UNSW"
+                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-zinc-300">Term</label>
+                  <input
+                    type="text"
+                    value={editTerm}
+                    onChange={(e) => setEditTerm(e.target.value)}
+                    placeholder="T1"
+                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-zinc-300">Year</label>
+                  <input
+                    type="text"
+                    value={editYear}
+                    onChange={(e) => setEditYear(e.target.value)}
+                    placeholder="2027"
+                    className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>Echo360 Section URL (Optional)</span>
+                </label>
+                <input
+                  type="url"
+                  value={editEcho360Url}
+                  onChange={(e) => setEditEcho360Url(e.target.value)}
+                  placeholder="https://echo360.net.au/section/<uuid>/home"
+                  className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 font-mono focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-zinc-300">Description (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  placeholder="Brief course summary..."
+                  className="w-full p-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-indigo-500 resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-zinc-800 bg-zinc-900/30 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditingCourse(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {savingEdit ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

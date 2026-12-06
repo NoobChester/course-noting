@@ -8,6 +8,7 @@ export interface CourseMeta {
   name: string;
   institution?: string;
   term?: string;
+  year?: string;
   logoSymbol?: string;
   description?: string;
   preset?: string;
