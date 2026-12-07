@@ -2,6 +2,7 @@
 
 import {
   Concept,
+  CourseLecturePack,
   CourseMeta,
   CourseUserState,
   FullBackupPayload,
@@ -9,7 +10,16 @@ import {
   QuestionMeta,
   UserQuestionData
 } from "./types";
-import { fetchBasePack, fetchLecturePack, getActiveCourseId, isLayer2Enabled, mergePacks } from "./pack-loader";
+import {
+  applyLectureHintsToQuestion,
+  applyLectureInsightsToConcepts,
+  fetchBasePack,
+  fetchLecturePack,
+  getActiveCourseId,
+  isLayer2Enabled,
+  mergePacks,
+  stripLectureHintsBlock
+} from "./pack-loader";
 import {
   formatBackupString,
   mergeCourseQuestions,
@@ -214,6 +224,32 @@ export interface StudyCourseBundle {
   source: "local-api" | "static-pack";
 }
 
+const localLecturePackCache = new Map<string, CourseLecturePack | null>();
+
+async function fetchLocalLecturePack(
+  courseId: string,
+  forceRefresh = false
+): Promise<CourseLecturePack | null> {
+  const cleanId = courseId.toLowerCase();
+  if (!forceRefresh && localLecturePackCache.has(cleanId)) {
+    return localLecturePackCache.get(cleanId) ?? null;
+  }
+  try {
+    const res = await fetch(`/api/lectures?course=${encodeURIComponent(cleanId)}`, {
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      localLecturePackCache.set(cleanId, null);
+      return null;
+    }
+    const pack = (await res.json()) as CourseLecturePack;
+    localLecturePackCache.set(cleanId, pack);
+    return pack;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchStudyCourseBundle(
   courseId: string,
   preferLocalApi: boolean
@@ -222,14 +258,16 @@ export async function fetchStudyCourseBundle(
 
   if (preferLocalApi) {
     try {
-      const [coursesRes, conceptsRes, questionsRes] = await Promise.all([
+      const layer2Active = isLayer2Enabled();
+      const [coursesRes, conceptsRes, questionsRes, lecturePack] = await Promise.all([
         fetch("/api/courses", { cache: "no-store" }),
         fetch(`/api/concepts?course=${encodeURIComponent(cleanId)}`, { cache: "no-store" }),
-        fetch(`/api/questions?course=${encodeURIComponent(cleanId)}`, { cache: "no-store" })
+        fetch(`/api/questions?course=${encodeURIComponent(cleanId)}`, { cache: "no-store" }),
+        layer2Active ? fetchLocalLecturePack(cleanId, true) : Promise.resolve(null)
       ]);
 
       if (conceptsRes.ok && questionsRes.ok) {
-        const [coursesData, concepts, questions] = await Promise.all([
+        const [coursesData, rawConcepts, questions] = await Promise.all([
           coursesRes.ok ? (coursesRes.json() as Promise<CourseMeta[]>) : Promise.resolve([]),
           conceptsRes.json() as Promise<Concept[]>,
           questionsRes.json() as Promise<QuestionMeta[]>
@@ -239,10 +277,16 @@ export async function fetchStudyCourseBundle(
             (c) => c.id.toLowerCase() === cleanId || c.code.toLowerCase() === cleanId
           ) || null;
 
+        const baseConcepts = Array.isArray(rawConcepts) ? rawConcepts : [];
+        const enrichedConcepts =
+          layer2Active && lecturePack
+            ? applyLectureInsightsToConcepts(baseConcepts, lecturePack.insights || [])
+            : baseConcepts;
+
         return {
           courseId: cleanId,
           courseMeta,
-          concepts: Array.isArray(concepts) ? concepts : [],
+          concepts: enrichedConcepts,
           questions: Array.isArray(questions) ? questions : [],
           fullQuestionsMap: {},
           source: "local-api"
@@ -308,12 +352,19 @@ export async function fetchQuestionDetail(
 
   if (preferLocalApi) {
     try {
-      const res = await fetch(
-        `/api/questions/${encodeURIComponent(questionId)}?course=${encodeURIComponent(cleanId)}`,
-        { cache: "no-store" }
-      );
+      const layer2Active = isLayer2Enabled();
+      const [res, lecturePack] = await Promise.all([
+        fetch(
+          `/api/questions/${encodeURIComponent(questionId)}?course=${encodeURIComponent(cleanId)}`,
+          { cache: "no-store" }
+        ),
+        layer2Active ? fetchLocalLecturePack(cleanId) : Promise.resolve(null)
+      ]);
       if (res.ok) {
-        return (await res.json()) as Question;
+        const question = (await res.json()) as Question;
+        return layer2Active && lecturePack
+          ? applyLectureHintsToQuestion(question, lecturePack.questionHints || [])
+          : question;
       }
     } catch {
       // Fall through to static cache
@@ -335,6 +386,8 @@ export async function persistQuestionProgress(
 ): Promise<{ saved: boolean; mode: "local-api" | "local-storage" }> {
   const cleanId = courseId.toLowerCase();
 
+  const cleanHints = stripLectureHintsBlock(question.content.hints);
+
   if (preferLocalApi) {
     try {
       const res = await fetch(
@@ -348,7 +401,7 @@ export async function persistQuestionProgress(
             sm2: question.sm2,
             content: {
               solution: question.content.solution,
-              hints: question.content.hints
+              hints: cleanHints
             }
           })
         }
@@ -365,7 +418,7 @@ export async function persistQuestionProgress(
     status: question.status,
     starred: Boolean(question.starred),
     solution: question.content.solution,
-    hints: question.content.hints,
+    hints: cleanHints,
     sm2: question.sm2
   });
   return { saved: true, mode: "local-storage" };

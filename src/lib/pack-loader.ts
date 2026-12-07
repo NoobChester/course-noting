@@ -499,6 +499,98 @@ export function importCustomPack(jsonString: string): { success: boolean; layer:
   }
 }
 
+export const SPOKEN_INTUITION_HEADING = "### 🎙️ Spoken Intuition (Lecture Layer)";
+export const LECTURER_WARNINGS_HEADING = "### ⚠️ Lecturer Exam Warnings";
+export const SPOKEN_HINTS_HEADING = "### 🎙️ Spoken Hints (Lecture Layer)";
+
+/** Strip any appended Layer 2 spoken hints section before persisting personal user hints */
+export function stripLectureHintsBlock(hints: string): string {
+  if (!hints) return "";
+  const idx = hints.indexOf(SPOKEN_HINTS_HEADING);
+  if (idx === -1) return hints;
+  return hints.slice(0, idx).trimEnd();
+}
+
+/** Enrich concepts with matching Layer 2 lecture insights (idempotent) */
+export function applyLectureInsightsToConcepts(
+  concepts: Concept[],
+  insights: LectureInsight[]
+): Concept[] {
+  if (!insights || insights.length === 0) return concepts;
+
+  const insightsByConcept: Record<string, LectureInsight[]> = {};
+  for (const ins of insights) {
+    if (ins.conceptSlug) {
+      if (!insightsByConcept[ins.conceptSlug]) {
+        insightsByConcept[ins.conceptSlug] = [];
+      }
+      insightsByConcept[ins.conceptSlug].push(ins);
+    }
+  }
+
+  return concepts.map((concept) => {
+    const matchingInsights = insightsByConcept[concept.slug];
+    if (!matchingInsights || matchingInsights.length === 0) {
+      return concept;
+    }
+
+    const formatInsight = (i: LectureInsight) => {
+      const body = i.content || i.text || "";
+      const heading = i.title || (i.type === "exam_warning" ? "Exam Warning" : "Spoken Intuition");
+      return `* **${heading}${i.timestamp ? ` [${i.timestamp}]` : ""}:** ${body}`;
+    };
+
+    const intuitionBlocks = matchingInsights
+      .filter((i) => i.type === "intuition")
+      .map(formatInsight)
+      .join("\n\n");
+
+    const warningBlocks = matchingInsights
+      .filter((i) => i.type === "exam_warning")
+      .map(formatInsight)
+      .join("\n\n");
+
+    let enrichedContent = concept.content;
+
+    if (intuitionBlocks && !enrichedContent.includes(SPOKEN_INTUITION_HEADING)) {
+      enrichedContent += `\n\n${SPOKEN_INTUITION_HEADING}\n${intuitionBlocks}`;
+    }
+    if (warningBlocks && !enrichedContent.includes(LECTURER_WARNINGS_HEADING)) {
+      enrichedContent += `\n\n${LECTURER_WARNINGS_HEADING}\n${warningBlocks}`;
+    }
+
+    return {
+      ...concept,
+      content: enrichedContent
+    };
+  });
+}
+
+/** Enrich a single question with matching Layer 2 spoken hints (idempotent) */
+export function applyLectureHintsToQuestion(
+  question: Question,
+  questionHints: QuestionHintInsight[]
+): Question {
+  if (!questionHints || questionHints.length === 0) return question;
+  const matchingHints = questionHints.filter((qh) => qh.questionId === question.id);
+  if (matchingHints.length === 0) return question;
+
+  const baseHints = stripLectureHintsBlock(question.content.hints || "");
+  const extraHintsText = matchingHints
+    .map((h) => `* *Lecturer Hint${h.timestamp ? ` [${h.timestamp}]` : ""}:* ${h.hint}`)
+    .join("\n\n");
+
+  return {
+    ...question,
+    content: {
+      ...question.content,
+      hints: baseHints
+        ? `${baseHints}\n\n${SPOKEN_HINTS_HEADING}\n${extraHintsText}`
+        : `${SPOKEN_HINTS_HEADING}\n${extraHintsText}`
+    }
+  };
+}
+
 /**
  * Merges Layer 1 (Base Pack) and Layer 2 (Lecture Insights) dynamically
  */
@@ -522,51 +614,12 @@ export function mergePacks(
     };
   }
 
-  // Group insights by conceptSlug
-  const insightsByConcept: Record<string, LectureInsight[]> = {};
-  for (const ins of lecturePack.insights || []) {
-    if (ins.conceptSlug) {
-      if (!insightsByConcept[ins.conceptSlug]) {
-        insightsByConcept[ins.conceptSlug] = [];
-      }
-      insightsByConcept[ins.conceptSlug].push(ins);
-    }
-  }
+  const enrichedConcepts = applyLectureInsightsToConcepts(
+    rawConcepts,
+    lecturePack.insights || []
+  );
 
-  // Merge insights into concepts
-  const enrichedConcepts: Concept[] = rawConcepts.map((concept) => {
-    const matchingInsights = insightsByConcept[concept.slug];
-    if (!matchingInsights || matchingInsights.length === 0) {
-      return concept;
-    }
-
-    // Append formatted Layer 2 insight callouts to concept content
-    const intuitionBlocks = matchingInsights
-      .filter((i) => i.type === "intuition")
-      .map((i) => `* **${i.title}${i.timestamp ? ` [${i.timestamp}]` : ""}:** ${i.content}`)
-      .join("\n\n");
-
-    const warningBlocks = matchingInsights
-      .filter((i) => i.type === "exam_warning")
-      .map((i) => `* **${i.title}${i.timestamp ? ` [${i.timestamp}]` : ""}:** ${i.content}`)
-      .join("\n\n");
-
-    let enrichedContent = concept.content;
-
-    if (intuitionBlocks) {
-      enrichedContent += `\n\n### 🎙️ Spoken Intuition (Lecture Layer)\n${intuitionBlocks}`;
-    }
-    if (warningBlocks) {
-      enrichedContent += `\n\n### ⚠️ Lecturer Exam Warnings\n${warningBlocks}`;
-    }
-
-    return {
-      ...concept,
-      content: enrichedContent
-    };
-  });
-
-  // Group hints by questionId
+  // Group hints by questionId for O(1) lookup across all questions
   const hintsByQuestion: Record<string, QuestionHintInsight[]> = {};
   for (const qh of lecturePack.questionHints || []) {
     if (qh.questionId) {
@@ -577,26 +630,12 @@ export function mergePacks(
     }
   }
 
-  // Merge question hints
   const enrichedQuestions: Question[] = rawQuestions.map((q) => {
     const matchingHints = hintsByQuestion[q.id];
     if (!matchingHints || matchingHints.length === 0) {
       return q;
     }
-
-    const extraHintsText = matchingHints
-      .map((h) => `* *Lecturer Hint${h.timestamp ? ` [${h.timestamp}]` : ""}:* ${h.hint}`)
-      .join("\n\n");
-
-    return {
-      ...q,
-      content: {
-        ...q.content,
-        hints: q.content.hints
-          ? `${q.content.hints}\n\n### 🎙️ Spoken Hints (Lecture Layer)\n${extraHintsText}`
-          : `### 🎙️ Spoken Hints (Lecture Layer)\n${extraHintsText}`
-      }
-    };
+    return applyLectureHintsToQuestion(q, matchingHints);
   });
 
   return {
