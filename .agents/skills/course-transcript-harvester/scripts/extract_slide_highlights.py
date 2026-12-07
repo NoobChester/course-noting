@@ -118,6 +118,183 @@ def detect_dominant_accent_color(pdf_paths: list[Path]) -> tuple[int, int, int] 
     return counts.most_common(1)[0][0]
 
 
+def is_tablet_ink_deck(pdf_paths: list[Path]) -> bool:
+    """Return True when slides are handwritten tablet PDFs (high stroke density, minimal colored fills)."""
+    sampled_pages = 0
+    total_draws = 0
+    colored_fills = 0
+    for p in pdf_paths[:4]:
+        doc = pymupdf.open(p)
+        try:
+            for page in doc:
+                if sampled_pages >= 20:
+                    break
+                sampled_pages += 1
+                draws = page.get_drawings()
+                total_draws += len(draws)
+                for dr in draws:
+                    fc = dr.get("fill")
+                    if fc and len(fc) == 3:
+                        rgb = tuple(int(round(x * 255)) for x in fc)
+                        if max(rgb) - min(rgb) >= 40:
+                            colored_fills += 1
+        finally:
+            doc.close()
+        if sampled_pages >= 20:
+            break
+    if sampled_pages == 0:
+        return False
+    return (total_draws / sampled_pages) >= 100 and (colored_fills / sampled_pages) < 2.0
+
+
+def _collect_tablet_grid_lengths(draws: list[dict[str, Any]]) -> tuple[set[float], set[float]]:
+    """Identify repeated ruled/grid horizontal widths and vertical heights on tablet paper."""
+    hw: Counter[float] = Counter()
+    vh: Counter[float] = Counter()
+    for d in draws:
+        r = d.get("rect")
+        items = d.get("items", [])
+        if not r or len(items) != 1 or items[0][0] != "l":
+            continue
+        if r.height <= 2.5 and r.width >= 40:
+            hw[round(r.width, 1)] += 1
+        elif r.width <= 2.5 and r.height >= 35:
+            vh[round(r.height, 1)] += 1
+    return ({k for k, v in hw.items() if v >= 8}, {k for k, v in vh.items() if v >= 8})
+
+
+def _is_tablet_grid_or_frame(
+    dr: dict[str, Any],
+    page_w: float,
+    page_h: float,
+    grid_xs: set[float],
+    grid_ys: set[float],
+) -> bool:
+    r = dr.get("rect")
+    if not r:
+        return True
+    if r.width >= page_w * 0.85 and r.height >= page_h * 0.80:
+        return True
+    items = dr.get("items", [])
+    if len(items) == 1 and items[0][0] == "l":
+        if r.height <= 2.5 and (r.width >= page_w * 0.85 or round(r.width, 1) in grid_xs):
+            return True
+        if r.width <= 2.5 and (r.height >= page_h * 0.75 or round(r.height, 1) in grid_ys):
+            return True
+    return False
+
+
+def _extract_tablet_highlights(
+    page: pymupdf.Page,
+    page_dict: dict[str, Any],
+    preset: str,
+    custom_rgb: tuple[int, int, int] | None,
+    tolerance: int,
+) -> list[dict[str, Any]]:
+    """Extract emphasized text intersected by framed red/orange boxes or magenta ink on tablet slides."""
+    if preset.lower() == "none":
+        return []
+
+    page_w, page_h = page.rect.width, page.rect.height
+    draws = page.get_drawings()
+    grid_xs, grid_ys = _collect_tablet_grid_lengths(draws)
+
+    region_rects: list[tuple[pymupdf.Rect, tuple[int, int, int]]] = []
+    for dr in draws:
+        if _is_tablet_grid_or_frame(dr, page_w, page_h, grid_xs, grid_ys):
+            continue
+        r = dr.get("rect")
+        c = dr.get("color")
+        if not r or not c or len(c) != 3:
+            continue
+        rgb = (int(round(c[0] * 255)), int(round(c[1] * 255)), int(round(c[2] * 255)))
+
+        is_match = False
+        if custom_rgb is not None:
+            is_match = matches_color(rgb, preset, custom_rgb, tolerance) and r.width > 12
+        elif preset.lower() == "auto":
+            is_magenta = rgb[0] >= 200 and rgb[2] >= 140 and rgb[1] <= 80 and r.width > 12
+            is_framed_callout = (
+                rgb[0] >= 180
+                and rgb[1] <= 170
+                and 80 < r.width < page_w * 0.85
+                and 18 < r.height < 160
+                and len(dr.get("items", [])) <= 10
+            )
+            is_match = is_magenta or is_framed_callout
+        else:
+            is_match = matches_color(rgb, preset, None, tolerance) and (
+                (80 < r.width < page_w * 0.85 and 18 < r.height < 160 and len(dr.get("items", [])) <= 10)
+                or (preset.lower() == "purple" and r.width > 12)
+            )
+
+        if is_match:
+            region_rects.append((r, rgb))
+
+    if not region_rects:
+        return []
+
+    # GoodNotes/Notability OCR emits word-level lines; group words sharing a baseline before vertical merge
+    word_hits: list[tuple[float, float, float, str, tuple[int, int, int]]] = []
+    for blk in page_dict.get("blocks", []):
+        if blk.get("type", 0) != 0:
+            continue
+        for line in blk.get("lines", []):
+            lbbox = pymupdf.Rect(line.get("bbox", [0, 0, 0, 0]))
+            hit_rgb: tuple[int, int, int] | None = None
+            for r, rgb in region_rects:
+                if r.intersects(lbbox):
+                    hit_rgb = rgb
+                    break
+            if hit_rgb is None:
+                continue
+            txt = re.sub(r"\s{2,}", " ", "".join(s.get("text", "") for s in line.get("spans", []))).strip()
+            if txt and not FOOTER_RE.match(txt):
+                word_hits.append((lbbox.y0, lbbox.x0, lbbox.y1, txt, hit_rgb))
+
+    if not word_hits:
+        return []
+
+    word_hits.sort(key=lambda w: (round(w[0] / 8.0), w[1]))
+    row_lines: list[tuple[float, float, str, tuple[int, int, int]]] = []
+    cur_y0, _, cur_y1, first_txt, cur_rgb = word_hits[0]
+    row_words = [(word_hits[0][1], first_txt)]
+    for y0, x0, y1, txt, rgb in word_hits[1:]:
+        if abs(y0 - cur_y0) <= 9.0:
+            row_words.append((x0, txt))
+            cur_y1 = max(cur_y1, y1)
+        else:
+            row_words.sort(key=lambda pair: pair[0])
+            row_lines.append((cur_y0, cur_y1, " ".join(p[1] for p in row_words), cur_rgb))
+            cur_y0, cur_y1, cur_rgb = y0, y1, rgb
+            row_words = [(x0, txt)]
+    row_words.sort(key=lambda pair: pair[0])
+    row_lines.append((cur_y0, cur_y1, " ".join(p[1] for p in row_words), cur_rgb))
+
+    row_lines.sort(key=lambda x: x[0])
+    merged: list[dict[str, Any]] = []
+    cur_block = [row_lines[0][2]]
+    blk_y1 = row_lines[0][1]
+    blk_rgb = row_lines[0][3]
+    for y0, y1, txt, rgb in row_lines[1:]:
+        if y0 - blk_y1 <= 24.0:
+            cur_block.append(txt)
+            blk_y1 = max(blk_y1, y1)
+        else:
+            merged.append({"text": " ".join(cur_block), "rgb": list(blk_rgb)})
+            cur_block = [txt]
+            blk_y1 = y1
+            blk_rgb = rgb
+    merged.append({"text": " ".join(cur_block), "rgb": list(blk_rgb)})
+
+    cleaned: list[dict[str, Any]] = []
+    for m in merged:
+        t = re.sub(r"\s{2,}", " ", m["text"]).strip()
+        if len(t) >= 8:
+            cleaned.append({"text": t, "rgb": m["rgb"]})
+    return cleaned
+
+
 def get_slide_title(page_dict: dict[str, Any]) -> str:
     """Extract the top slide frame title, skipping footers."""
     candidates: list[tuple[float, str]] = []
@@ -229,7 +406,7 @@ def is_rounded_highlight_box(dr: dict[str, Any]) -> bool:
     )
 
 
-def detect_diagram_page(page: pymupdf.Page) -> dict[str, int] | None:
+def detect_diagram_page(page: pymupdf.Page, tablet_mode: bool = False) -> dict[str, int] | None:
     """Detect whether a slide page contains a real figure, contour, plot, or raster diagram."""
     page_w, page_h = page.rect.width, page.rect.height
 
@@ -240,12 +417,44 @@ def detect_diagram_page(page: pymupdf.Page) -> dict[str, int] | None:
         if any(r.width > 35 and r.height > 35 for r in rects):
             img_count += 1
 
+    draws = page.get_drawings()
+    if tablet_mode:
+        grid_xs, grid_ys = _collect_tablet_grid_lengths(draws)
+        fg = [d for d in draws if not _is_tablet_grid_or_frame(d, page_w, page_h, grid_xs, grid_ys)]
+        h_ax = [
+            d["rect"]
+            for d in fg
+            if d.get("color") is not None
+            and len(d.get("items", [])) == 1
+            and d["items"][0][0] == "l"
+            and d["rect"].width >= 55
+            and d["rect"].height <= 3
+        ]
+        v_ax = [
+            d["rect"]
+            for d in fg
+            if d.get("color") is not None
+            and len(d.get("items", [])) == 1
+            and d["items"][0][0] == "l"
+            and d["rect"].height >= 45
+            and d["rect"].width <= 3
+        ]
+        has_axes = any(
+            (hr.x0 - 4 <= vr.x0 <= hr.x1 + 4) and (vr.y0 - 4 <= hr.y0 <= hr.y1 + 4)
+            for hr in h_ax
+            for vr in v_ax
+        )
+        large_shapes = sum(1 for d in fg if d["rect"].width > 55 and d["rect"].height > 40)
+        if img_count > 0 or has_axes or large_shapes >= 2:
+            return {"images": img_count, "vector_paths": large_shapes + (1 if has_axes else 0)}
+        return None
+
     vec_paths = 0
     large_curves = 0
     h_axes: list[pymupdf.Rect] = []
     v_axes: list[pymupdf.Rect] = []
 
-    for dr in page.get_drawings():
+    for dr in draws:
         rect = dr.get("rect")
         if not rect:
             continue
@@ -353,12 +562,18 @@ def main() -> int:
         return 0
 
     custom_rgb: tuple[int, int, int] | None = None
+    tablet_mode = False
     if args.rgb:
         parts = [int(x.strip()) for x in args.rgb.split(",")]
         custom_rgb = (parts[0], parts[1], parts[2])
+        tablet_mode = is_tablet_ink_deck([e["pdf_path"] for e in entries])
     elif args.target_color == "auto":
         custom_rgb = detect_dominant_accent_color([e["pdf_path"] for e in entries])
-        print(f"[Stage 0B] Auto-detected accent RGB: {custom_rgb}")
+        if custom_rgb is None:
+            tablet_mode = is_tablet_ink_deck([e["pdf_path"] for e in entries])
+        print(f"[Stage 0B] Auto-detected accent RGB: {custom_rgb} (tablet_ink={tablet_mode})")
+    else:
+        tablet_mode = is_tablet_ink_deck([e["pdf_path"] for e in entries])
 
     chapters_out: list[dict[str, Any]] = []
     total_highlights = 0
@@ -381,7 +596,10 @@ def main() -> int:
                 page_non_exam = non_exam or ("†" in slide_title)
 
                 if page_num > 1:
-                    hl_blocks = extract_page_highlights(page, pdict, args.target_color, custom_rgb, args.tolerance)
+                    if tablet_mode:
+                        hl_blocks = _extract_tablet_highlights(page, pdict, args.target_color, custom_rgb, args.tolerance)
+                    else:
+                        hl_blocks = extract_page_highlights(page, pdict, args.target_color, custom_rgb, args.tolerance)
                     for hb in hl_blocks:
                         highlights.append({
                             "page": page_num,
@@ -391,7 +609,7 @@ def main() -> int:
                             "non_examinable": page_non_exam or ("†" in hb["text"]),
                         })
 
-                    diag = detect_diagram_page(page)
+                    diag = detect_diagram_page(page, tablet_mode=tablet_mode)
                     if diag:
                         diagram_pages.append({
                             "page": page_num,
@@ -422,7 +640,9 @@ def main() -> int:
 
     paths.dossiers_dir.mkdir(parents=True, exist_ok=True)
     color_label = args.rgb or (
-        f"auto {list(custom_rgb)}" if args.target_color == "auto" and custom_rgb else args.target_color
+        "tablet-ink (magenta/callout)"
+        if tablet_mode and args.target_color == "auto"
+        else (f"auto {list(custom_rgb)}" if args.target_color == "auto" and custom_rgb else args.target_color)
     )
 
     payload = {
