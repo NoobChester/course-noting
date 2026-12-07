@@ -6,14 +6,21 @@ Pass 1 converts each cleaned lecture transcript in `transcripts_clean/` into a r
 
 ## 1. Inputs Scoped Per Lecture
 
-Provide **only** the scoped inputs for the target lecture (never dump the entire course notes or unrelated chapters into context):
+### Mode A (Default for 4+ Lectures): Zero-Exploration Pre-Built Packets (Stage 0D)
+Run `prepare_m2a_packets.py --course <CODE>` once after locking `dossiers/lecture_order.json`. It emits self-contained packets `dossiers/packets/L<NN>_P1.in.md`..`P3.in.md`, each guaranteed `< 46,080 B` (automatically splitting dense 2-hour transcripts into 3 balanced parts when a 2-part packet would exceed 45 KB).
+- **Strict 2-Turn Subagent Cap:** Each Pass 1 worker performs **exactly 1 `read_file`** (its packet) and **exactly 1 `write_file`** to `dossiers/denoised/halves/<stem>_P<k>.md`.
+- **Zero Extra Exploration / Zero In-Loop Validation:** Do **not** read `pass1_spec.md`, `lecture_order.json`, `canonical_glossary.json`, `slide_highlights.md`, or run `validate_dossiers.py` inside the Pass 1 subagent. All scoped glossary terms, slide anchors (`[SLIDE ChXX p.YY ★📊]`), filtered callouts, diagram pages, active concept slugs, and schema rules are already bundled inside the packet.
+- **Verified-Concept Pointer Option (Output Token Savings):** When `courses/<CODE>/concepts/*.md` holds verified clean LaTeX for a standard definition/theorem stated verbatim in lecture, the worker may emit `{{CONCEPT:<slug>#<Heading>}}` (e.g., `{{CONCEPT:sobolev-spaces-weak-derivatives#Core Formulae & Theorems}}`) and spend output tokens on live proof steps, spoken deltas, worked examples, student Q&A, and mark traps. `hydrate_dossiers.py` expands pointers locally from verified concept markdown. **NEVER** hydrate raw handwritten/tablet OCR from `slide_highlights.json`.
+
+### Mode B (1–3 Lectures or Targeted Visual Repair): Direct Scoped Inputs
+When running standalone without Stage 0D packets or executing a targeted visual repair pass, provide **only** the scoped inputs for the target lecture:
 1. Cleaned transcript file (`transcripts_clean/<clean_file>.md`), split into **Part 1** and **Part 2** at the `--- [Mid-Lecture Break] ---` marker (or the frontmatter `midpoint_sec` for lectures >= 70 min with no break).
    - **Byte-Truncation Guardrail:** `read_file` caps single reads at **46,080 bytes**. Dense 2-hour half-transcripts can exceed 46 KB; ALWAYS check the tool response for a truncation notice and issue a follow-up `read_file` with `ByteOffset=46080` so the final minutes of a half are never silently dropped.
 2. `dossiers/canonical_glossary.json` (canonical concept/theorem names & `in_syllabus_chapters`).
 3. Matching chapter/unit entries from `dossiers/slide_highlights.md`.
-4. **Direct-to-Visual Slide PDFs (Primary Ground Truth):** Original slide PDF paths (`matched_slides_pdf` in frontmatter — plus any spillover chapter/unit opened live by the lecturer). Because `read_file` on slide PDFs returns crisp page screenshots alongside OCR, **read the scoped slide PDFs visually up front** instead of relying on plain-text `_extracted/*.txt` files.
+4. **Direct-to-Visual Slide PDFs (Primary Ground Truth):** Original slide PDF paths (`matched_slides_pdf` in frontmatter — plus any spillover chapter/unit opened live by the lecturer). Because `read_file` on slide PDFs returns crisp page screenshots alongside OCR, read scoped slide PDF pages visually rather than trusting raw `_extracted/*.txt` OCR.
 
-For lectures shorter than 60 minutes, a single pass is permitted; for lectures >= 60 minutes (standard 2-hour lectures), **always split into Part 1 + Part 2** and stitch them into one file to eliminate second-half compression.
+For lectures shorter than 60 minutes, a single pass is permitted; for lectures >= 60 minutes (standard 2-hour lectures), **always split into 2 or 3 balanced parts** (`P1..P2` or `P1..P3`) and merge them deterministically via `hydrate_dossiers.py` to eliminate second-half compression.
 
 ---
 
@@ -80,6 +87,7 @@ logistics_present: true
 
 - **Proof Tier:** `[Must-Know Proof]` (or `[Must-Know Proof / Derivation]`) | `[Apply Only / Sketch]` | `[† Non-Examinable]`
 - **Slide Highlight:** *(If present in `slide_highlights.md`, note `★ Highlighted on slide <Unit> p.Y`)*
+- **Concept Slugs:** `[<canonical-slug-1>, <canonical-slug-2>]` *(optional when `concepts/*.md` exists; powers deterministic Pass 2 linking)*
 
 ### Core Statement & Mathematics
 Clean, verified LaTeX (`$...$` inline, `$$...$$` display) for definitions, theorems/laws, and full proofs, derivations, or algorithmic correctness arguments presented in the lecture.
@@ -115,16 +123,20 @@ Assign exactly one Proof Tier to every major theorem, law, proposition, algorith
 
 ---
 
-## 6. Automated Post-Pass Coverage Check
+## 6. Stage 0E Hydration & Externalized Batch QA
 
-Before marking Pass 1 complete, verify every file cleanly (and run the bundled validator script):
-1. Both Part 1 and Part 2 were processed (with zero `46080`-byte read truncation) and stitched cleanly (no duplicate headings at the seam; Part 2 logistics merged into the top `Logistics & Errata` section).
-2. Run:
+Do **not** run validation loops inside individual Pass 1 subagents. After a wave of `dossiers/denoised/halves/<stem>_P*.md` drafts finishes, execute hydration and QA in one local terminal batch:
+1. **Merge & Hydrate Deterministically:**
+   ```bash
+   .venv/bin/python .agents/skills/course-transcript-harvester/scripts/hydrate_dossiers.py --course <CODE>
+   ```
+   Merges `P1`..`P3` frontmatter and sections cleanly (deduplicating seam headings, consolidating `Logistics & Errata` at the top), expands every verified `{{CONCEPT:<slug>#<Heading>}}` pointer from `courses/<CODE>/concepts/*.md`, writes `dossiers/denoised/<stem>.md`, and marks `denoised_written: true` in `dossiers/lecture_order.json`. (Use `--lecture L05` during the Pilot Gate.)
+2. **Validate in One Batch:**
    ```bash
    .venv/bin/python .agents/skills/course-transcript-harvester/scripts/validate_dossiers.py --course <CODE> --stage pass1
    ```
-   Ensure **zero errors**: final `## [MM:SS]` / `## [H:MM:SS]` heading within `--max-end-gap` (default `360s`) of `duration`, balanced `$` and `$$` delimiters, and zero `̸ =` raw-PDF glyph artifacts.
-3. Visually confirm notation fidelity (`\bar{z}`, `\overline{\Omega}`, `\vec{v}`, `\hat{\theta}`, matrix indices, integral limits) against slide PDFs, and verify frontmatter `concepts` uses canonical names from `canonical_glossary.json`.
+   Ensure **zero errors**: final `## [MM:SS]` / `## [H:MM:SS]` heading within `--max-end-gap` (default `360s`) of `duration`, balanced `$` and `$$` delimiters, zero unresolved `{{CONCEPT:...}}` pointers, and zero `̸ =` raw-PDF glyph artifacts.
+3. **Targeted Repair Only:** If any section fails QA or contains `[? verify audio MM:SS]` / subtle slide notation ambiguity, extract *only* the failing slice and visually inspect the exact slide PDF page via `read_file` in a single focused repair pass (using a top-tier reasoning model only for that slice).
 
 ---
 

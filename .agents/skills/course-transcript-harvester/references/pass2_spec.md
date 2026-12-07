@@ -1,8 +1,15 @@
 # Pass 2 Specification: Cross-Lecture & Syllabus-Aware Master Index
 
-Pass 2 aggregates all denoised lecture dossiers (`dossiers/denoised/L*.md`) and optional supplementary dossiers (`dossiers/denoised/S*.md`) alongside `dossiers/canonical_glossary.json`, `dossiers/slide_highlights.json`, and `past_papers/` extracts (both `.pdf` papers and pre-transcribed `.md` past papers/walkthroughs) into two artifacts:
+Pass 2 aggregates all denoised lecture dossiers (`dossiers/denoised/L*.md`) and optional supplementary dossiers (`dossiers/denoised/S*.md`) alongside `dossiers/canonical_glossary.json`, `dossiers/slide_highlights.json`, optional `concepts/*.md` prerequisite DAGs, and past exams (`questions/exam-*.md` or `past_papers/`) into two artifacts:
 1. `dossiers/index/master_index.md`
 2. `dossiers/index/concept_graph.json`
+
+> **Default Execution Mode — Zero-Credit Deterministic Compiler (`compile_pass2.py`):**
+> Do **not** load 15–20 full denoised dossiers into an LLM context window to synthesize Pass 2. Run the bundled stdlib-only compiler instead:
+> ```bash
+> .venv/bin/python .agents/skills/course-transcript-harvester/scripts/compile_pass2.py --course <CODE>
+> ```
+> It deterministically parses all `L*.md`/`S*.md` headings, Proof Tiers, `Concept Slugs`, `Mark Traps`, `Logistics & Errata`, `[📊 ...]` diagram flags, `concepts/*.md` acyclic prerequisites, and `questions/exam-*.md` past/practice exams to emit schema-compliant `concept_graph.json` and `master_index.md` (with 100% exact verified `[[file#heading]]` wikilinks). Reserve an optional LLM enrichment pass *only* when unstructured `past_papers/*.pdf` exams exist without `questions/exam-*.md` files and need manual archetype extraction.
 
 ---
 

@@ -29,6 +29,20 @@ Target courses via `--course <CODE>` (`courses/<CODE>/exam_guide/`), `--course-d
   - If the user wants to proceed directly from slides, course notes, or past papers, read scoped `slides/*.pdf` and `past_papers/*.pdf` **visually via `read_file`** (never trust raw OCR for bars, vectors, exponents, or bounds) and still enforce Step 0 and Step 3 strictly.
 - **Read-Only Guardrail:** Never modify raw course files or Layer A `dossiers/`. Write outputs exclusively inside `exam_guide/`.
 
+### Canonical Layer B3 File Structure (`courses/<CODE>/exam_guide/`)
+
+Keep `exam_guide/` tidy and predictable—never leave duplicate renamed copies of the same compiled PDF (e.g., `main.pdf` + `course-final-exam-guide.pdf`), temporary preview PNGs (`*_page_*.png`), or ad-hoc per-course audit scripts (always use the shared [scripts/verify_exam_guide.py](./scripts/verify_exam_guide.py)):
+
+```text
+courses/<CODE>/exam_guide/
+├── <N>page_exam_sheet.tex            # Primary exam-rule-compliant LaTeX source (default: 2page_exam_sheet.tex)
+├── <N>page_exam_sheet.pdf            # Compiled exact-<N>-page PDF
+├── <N>page_exam_sheet.md             # Synchronized KaTeX Markdown mirror
+├── proof_drill_pack.md               # Tiered active-recall proof/derivation drill pack
+├── <topic>_playbook.{tex,pdf}        # Optional targeted late-term crash sheet / playbook
+└── sections/                         # Optional modular .tex includes when a multi-page guide is split
+```
+
 ---
 
 ## Execution Pipeline

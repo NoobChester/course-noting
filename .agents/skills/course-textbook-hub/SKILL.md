@@ -7,6 +7,21 @@ description: Orchestrates universal textbook synthesis, pedagogical chapter auth
 
 Use this skill whenever the user asks to synthesize, create, update, or sync a course textbook or study hub, or whenever an `.antigravity_task.json` task is invoked (e.g. `/synthesize-course`).
 
+### Canonical Layer B2 File Structure (`courses/<CODE>/textbook/`)
+
+Write all LaTeX textbook sources under `courses/<CODE>/textbook/` without altering read-only `raw_files/` or Layer A `dossiers/denoised/` files:
+
+```text
+courses/<CODE>/textbook/
+├── main.tex                          # Master textbook entry point
+├── chapters/0N-<slug>.tex            # 7-element chapter sources (plus syllabus stubs for upcoming chapters)
+├── standalone/chN.pdf                # Compiled standalone chapter PDFs
+└── output/master-textbook.pdf        # Compiled master textbook PDF
+
+public/courses/<code_lower>/          # Staged PDFs for web serving (`sync-web`)
+public/data/<code_lower>_{base,lectures}.json + catalog.local.json
+```
+
 ---
 
 ## 1. The 5-Phase Execution Pipeline
