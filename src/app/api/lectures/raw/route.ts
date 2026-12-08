@@ -1,10 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { stripTranscriptFrontmatter } from "@/lib/lecture-media";
 
 const COURSES_DIR = path.join(process.cwd(), "courses");
-const TRANSCRIPT_EXTS = new Set([".txt", ".vtt", ".srt"]);
+const RAW_TRANSCRIPT_EXTS = new Set([".txt", ".vtt", ".srt"]);
+const CLEAN_TRANSCRIPT_EXTS = new Set([".md", ".txt"]);
 const AUDIO_EXTS = new Set([".m4a", ".mp3", ".wav", ".aac", ".ogg"]);
+
+interface TranscriptEntrySummary {
+  filename: string;
+  mediaId: string;
+  size: number;
+  chars: number;
+  cueCount: number;
+  modifiedAt: string;
+  preview: string;
+}
 
 function extractMediaIdFromFilename(filename: string): string {
   const match = filename.match(/^lecture_(.+)\.[^.]+$/i);
@@ -19,15 +31,85 @@ function countTimestampCues(text: string): number {
   return lines.filter((line) => line.trim().length > 0).length;
 }
 
+async function scanTranscriptDirectory(
+  dirPath: string,
+  allowedExts: Set<string>,
+  stripFrontmatter: boolean
+): Promise<TranscriptEntrySummary[]> {
+  const results: TranscriptEntrySummary[] = [];
+  try {
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!allowedExts.has(ext)) continue;
+
+      const fullPath = path.join(/*turbopackIgnore: true*/ dirPath, entry.name);
+      const [stat, rawContent] = await Promise.all([
+        fs.stat(/*turbopackIgnore: true*/ fullPath),
+        fs.readFile(/*turbopackIgnore: true*/ fullPath, "utf-8")
+      ]);
+      const content = stripFrontmatter ? stripTranscriptFrontmatter(rawContent) : rawContent;
+      const preview = content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+        .join("\n");
+
+      results.push({
+        filename: entry.name,
+        mediaId: extractMediaIdFromFilename(entry.name),
+        size: stat.size,
+        chars: content.length,
+        cueCount: countTimestampCues(content),
+        modifiedAt: stat.mtime.toISOString(),
+        preview
+      });
+    }
+  } catch {
+    // Directory does not exist yet
+  }
+  results.sort((a, b) => a.filename.localeCompare(b.filename));
+  return results;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const rawCourse = searchParams.get("course") || "sample1001";
     const cleanCourse = rawCourse.toUpperCase().replace(/[^A-Z0-9]/g, "") || "SAMPLE1001";
     const fileParam = searchParams.get("file");
+    const cleanParam = searchParams.get("clean");
     const extractedParam = searchParams.get("extracted");
 
     const rawDir = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse, "raw_files");
+
+    if (cleanParam) {
+      const safeFile = path.basename(cleanParam);
+      if (!safeFile || safeFile === "." || safeFile === "..") {
+        return NextResponse.json({ error: "Invalid clean transcript file name" }, { status: 400 });
+      }
+      const targetPath = path.join(/*turbopackIgnore: true*/ rawDir, "transcripts_clean", safeFile);
+      try {
+        const rawContent = await fs.readFile(/*turbopackIgnore: true*/ targetPath, "utf-8");
+        const content = stripTranscriptFrontmatter(rawContent);
+        return NextResponse.json({
+          success: true,
+          courseId: cleanCourse,
+          filename: safeFile,
+          sourceKind: "clean",
+          content,
+          chars: content.length,
+          cueCount: countTimestampCues(content)
+        });
+      } catch {
+        return NextResponse.json(
+          { error: `Clean transcript '${safeFile}' not found in courses/${cleanCourse}/raw_files/transcripts_clean/` },
+          { status: 404 }
+        );
+      }
+    }
 
     if (fileParam) {
       const safeFile = path.basename(fileParam);
@@ -41,6 +123,7 @@ export async function GET(req: NextRequest) {
           success: true,
           courseId: cleanCourse,
           filename: safeFile,
+          sourceKind: "raw",
           content,
           chars: content.length,
           cueCount: countTimestampCues(content)
@@ -77,50 +160,13 @@ export async function GET(req: NextRequest) {
     }
 
     const transcriptsDir = path.join(/*turbopackIgnore: true*/ rawDir, "transcripts");
+    const cleanTranscriptsDir = path.join(/*turbopackIgnore: true*/ rawDir, "transcripts_clean");
     const audioDir = path.join(/*turbopackIgnore: true*/ rawDir, "audio");
 
-    const transcripts: Array<{
-      filename: string;
-      mediaId: string;
-      size: number;
-      chars: number;
-      cueCount: number;
-      modifiedAt: string;
-      preview: string;
-    }> = [];
-
-    try {
-      const entries = await fs.readdir(/*turbopackIgnore: true*/ transcriptsDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        const ext = path.extname(entry.name).toLowerCase();
-        if (!TRANSCRIPT_EXTS.has(ext)) continue;
-
-        const fullPath = path.join(/*turbopackIgnore: true*/ transcriptsDir, entry.name);
-        const [stat, content] = await Promise.all([
-          fs.stat(/*turbopackIgnore: true*/ fullPath),
-          fs.readFile(/*turbopackIgnore: true*/ fullPath, "utf-8")
-        ]);
-        const preview = content
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(0, 4)
-          .join("\n");
-
-        transcripts.push({
-          filename: entry.name,
-          mediaId: extractMediaIdFromFilename(entry.name),
-          size: stat.size,
-          chars: content.length,
-          cueCount: countTimestampCues(content),
-          modifiedAt: stat.mtime.toISOString(),
-          preview
-        });
-      }
-    } catch {
-      // Directory does not exist yet
-    }
+    const [transcripts, cleanTranscripts] = await Promise.all([
+      scanTranscriptDirectory(transcriptsDir, RAW_TRANSCRIPT_EXTS, false),
+      scanTranscriptDirectory(cleanTranscriptsDir, CLEAN_TRANSCRIPT_EXTS, true)
+    ]);
 
     const audioFiles: Array<{
       filename: string;
@@ -153,12 +199,12 @@ export async function GET(req: NextRequest) {
       // Directory does not exist yet
     }
 
-    transcripts.sort((a, b) => a.filename.localeCompare(b.filename));
     audioFiles.sort((a, b) => a.filename.localeCompare(b.filename));
 
     return NextResponse.json({
       success: true,
       courseId: cleanCourse,
+      cleanTranscripts,
       transcripts,
       audioFiles
     });

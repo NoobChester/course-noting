@@ -208,6 +208,7 @@ export type LectureInsightType = "intuition" | "exam_warning" | "nuance" | "heur
 
 export interface LectureInsight {
   id?: string;
+  lectureId?: string;
   conceptSlug?: string;
   questionId?: string;
   type: LectureInsightType;
@@ -219,6 +220,7 @@ export interface LectureInsight {
 }
 
 export interface QuestionHintInsight {
+  lectureId?: string;
   questionId: string;
   timestamp?: string;
   hint: string;

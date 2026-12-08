@@ -15,6 +15,7 @@ import {
   QuestionHintInsight,
   MergedCourseData
 } from "./types";
+import { parseTimestampToSeconds } from "./lecture-media";
 
 export interface CourseCatalogItem {
   id: string;
@@ -458,7 +459,7 @@ export async function fetchLecturePack(courseId: string): Promise<CourseLectureP
     const res = await fetch(`${getBasePath()}/data/${cleanId}_lectures.json`, { cache: "no-cache" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
-  } catch (err) {
+  } catch {
     // Empty default if no lecture pack exists yet
     return {
       version: "1.0",
@@ -493,7 +494,7 @@ export function importCustomPack(jsonString: string): { success: boolean; layer:
     } else {
       throw new Error(`Unknown pack layer: ${data.layer}`);
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Import error:", err);
     throw err;
   }
@@ -511,13 +512,62 @@ export function stripLectureHintsBlock(hints: string): string {
   return hints.slice(0, idx).trimEnd();
 }
 
+export interface LectureLinkContext {
+  courseId?: string;
+  lectures?: LectureNote[];
+}
+
+function resolveInsightLectureMap(lectures?: LectureNote[]): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!lectures) return map;
+  for (const lec of lectures) {
+    for (const ins of lec.insights || []) {
+      if (ins.id) map.set(`id:${ins.id}`, lec.id);
+      map.set(`k:${ins.conceptSlug || ""}:${ins.timestamp || ""}:${ins.title || ""}`, lec.id);
+    }
+  }
+  return map;
+}
+
+function resolveHintLectureMap(lectures?: LectureNote[]): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!lectures) return map;
+  for (const lec of lectures) {
+    for (const qh of lec.questionHints || []) {
+      map.set(`${qh.questionId}:${qh.timestamp || ""}:${qh.hint}`, lec.id);
+    }
+  }
+  return map;
+}
+
+function buildListenMarkdownLink(
+  courseId: string | undefined,
+  lectureId: string | undefined,
+  timestamp: string | undefined,
+  explicitSeconds?: number
+): string {
+  if (!courseId || !lectureId) return "";
+  const secs =
+    typeof explicitSeconds === "number" && Number.isFinite(explicitSeconds)
+      ? Math.max(0, Math.floor(explicitSeconds))
+      : timestamp
+      ? parseTimestampToSeconds(timestamp)
+      : null;
+  if (secs === null) return "";
+  const label = timestamp ? `Listen ${timestamp}` : "Listen";
+  const href = `/lectures?course=${encodeURIComponent(courseId)}&lecture=${encodeURIComponent(lectureId)}&t=${secs}`;
+  return ` ([▶ ${label}](${href}))`;
+}
+
 /** Enrich concepts with matching Layer 2 lecture insights (idempotent) */
 export function applyLectureInsightsToConcepts(
   concepts: Concept[],
-  insights: LectureInsight[]
+  insights: LectureInsight[],
+  context?: LectureLinkContext
 ): Concept[] {
   if (!insights || insights.length === 0) return concepts;
 
+  const lectureMap = resolveInsightLectureMap(context?.lectures);
   const insightsByConcept: Record<string, LectureInsight[]> = {};
   for (const ins of insights) {
     if (ins.conceptSlug) {
@@ -537,7 +587,12 @@ export function applyLectureInsightsToConcepts(
     const formatInsight = (i: LectureInsight) => {
       const body = i.content || i.text || "";
       const heading = i.title || (i.type === "exam_warning" ? "Exam Warning" : "Spoken Intuition");
-      return `* **${heading}${i.timestamp ? ` [${i.timestamp}]` : ""}:** ${body}`;
+      const lecId =
+        i.lectureId ||
+        (i.id ? lectureMap.get(`id:${i.id}`) : undefined) ||
+        lectureMap.get(`k:${i.conceptSlug || ""}:${i.timestamp || ""}:${i.title || ""}`);
+      const listenLink = buildListenMarkdownLink(context?.courseId, lecId, i.timestamp, i.seconds);
+      return `* **${heading}${i.timestamp ? ` [${i.timestamp}]` : ""}:** ${body}${listenLink}`;
     };
 
     const intuitionBlocks = matchingInsights
@@ -569,15 +624,22 @@ export function applyLectureInsightsToConcepts(
 /** Enrich a single question with matching Layer 2 spoken hints (idempotent) */
 export function applyLectureHintsToQuestion(
   question: Question,
-  questionHints: QuestionHintInsight[]
+  questionHints: QuestionHintInsight[],
+  context?: LectureLinkContext
 ): Question {
   if (!questionHints || questionHints.length === 0) return question;
   const matchingHints = questionHints.filter((qh) => qh.questionId === question.id);
   if (matchingHints.length === 0) return question;
 
+  const hintLectureMap = resolveHintLectureMap(context?.lectures);
   const baseHints = stripLectureHintsBlock(question.content.hints || "");
   const extraHintsText = matchingHints
-    .map((h) => `* *Lecturer Hint${h.timestamp ? ` [${h.timestamp}]` : ""}:* ${h.hint}`)
+    .map((h) => {
+      const lecId =
+        h.lectureId || hintLectureMap.get(`${h.questionId}:${h.timestamp || ""}:${h.hint}`);
+      const listenLink = buildListenMarkdownLink(context?.courseId, lecId, h.timestamp);
+      return `* *Lecturer Hint${h.timestamp ? ` [${h.timestamp}]` : ""}:* ${h.hint}${listenLink}`;
+    })
     .join("\n\n");
 
   return {
@@ -614,9 +676,12 @@ export function mergePacks(
     };
   }
 
+  const linkContext: LectureLinkContext = { courseId: course.id, lectures };
+
   const enrichedConcepts = applyLectureInsightsToConcepts(
     rawConcepts,
-    lecturePack.insights || []
+    lecturePack.insights || [],
+    linkContext
   );
 
   // Group hints by questionId for O(1) lookup across all questions
@@ -635,7 +700,7 @@ export function mergePacks(
     if (!matchingHints || matchingHints.length === 0) {
       return q;
     }
-    return applyLectureHintsToQuestion(q, matchingHints);
+    return applyLectureHintsToQuestion(q, matchingHints, linkContext);
   });
 
   return {

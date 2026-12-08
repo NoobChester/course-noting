@@ -280,7 +280,10 @@ export async function fetchStudyCourseBundle(
         const baseConcepts = Array.isArray(rawConcepts) ? rawConcepts : [];
         const enrichedConcepts =
           layer2Active && lecturePack
-            ? applyLectureInsightsToConcepts(baseConcepts, lecturePack.insights || [])
+            ? applyLectureInsightsToConcepts(baseConcepts, lecturePack.insights || [], {
+                courseId: cleanId,
+                lectures: lecturePack.lectures || []
+              })
             : baseConcepts;
 
         return {
@@ -363,7 +366,10 @@ export async function fetchQuestionDetail(
       if (res.ok) {
         const question = (await res.json()) as Question;
         return layer2Active && lecturePack
-          ? applyLectureHintsToQuestion(question, lecturePack.questionHints || [])
+          ? applyLectureHintsToQuestion(question, lecturePack.questionHints || [], {
+              courseId: cleanId,
+              lectures: lecturePack.lectures || []
+            })
           : question;
       }
     } catch {
