@@ -12,6 +12,7 @@ import {
   LectureNote
 } from "./types";
 import { getUserCourseState, saveUserQuestionData } from "./user-service";
+import { sortConcepts } from "./concept-sort";
 
 const COURSES_BASE_DIR = path.join(process.cwd(), "courses");
 
@@ -174,7 +175,7 @@ export function parseQuestionSections(body: string): QuestionContent {
   };
 
   const parts = body.split(/<!--\s*split:(\w+)\s*-->/);
-  let initial = parts[0] || "";
+  const initial = parts[0] || "";
   sections.prompt = initial.replace(/^###\s*Prompt\s*/m, "").trim();
 
   for (let i = 1; i < parts.length; i += 2) {
@@ -414,6 +415,8 @@ export async function getAllConcepts(courseId?: string): Promise<Concept[]> {
         slug,
         title: data.title || "Untitled Concept",
         week: typeof data.week === "number" ? data.week : 0,
+        ...(typeof data.chapter === "number" ? { chapter: data.chapter } : {}),
+        ...(typeof data.order === "number" ? { order: data.order } : {}),
         category: data.category || "General",
         summary: data.summary || "",
         prerequisites: Array.isArray(data.prerequisites) ? data.prerequisites : [],
@@ -422,7 +425,7 @@ export async function getAllConcepts(courseId?: string): Promise<Concept[]> {
       });
     }
 
-    return concepts.sort((a, b) => a.week - b.week);
+    return sortConcepts(concepts, "chapter", { questions: allQuestions });
   } catch (err) {
     console.error("Error reading concepts:", err);
     return [];
@@ -445,6 +448,8 @@ export async function getConceptBySlug(slug: string, courseId?: string): Promise
       slug: data.slug || slug,
       title: data.title || "Untitled Concept",
       week: typeof data.week === "number" ? data.week : 0,
+      ...(typeof data.chapter === "number" ? { chapter: data.chapter } : {}),
+      ...(typeof data.order === "number" ? { order: data.order } : {}),
       category: data.category || "General",
       summary: data.summary || "",
       prerequisites: Array.isArray(data.prerequisites) ? data.prerequisites : [],
@@ -467,6 +472,8 @@ export async function createOrUpdateConcept(concept: Concept, courseId?: string)
       slug: safeSlug,
       title: concept.title,
       week: concept.week,
+      ...(typeof concept.chapter === "number" ? { chapter: concept.chapter } : {}),
+      ...(typeof concept.order === "number" ? { order: concept.order } : {}),
       category: concept.category || "General",
       summary: concept.summary || "",
       prerequisites: Array.isArray(concept.prerequisites) ? concept.prerequisites : []

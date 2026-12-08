@@ -21,7 +21,7 @@
     {
       "slug": "eigenvalues-and-eigenvectors",
       "title": "Eigenvalues and Eigenvectors",
-      "week": 1,
+      "week": 0,
       "category": "General",
       "summary": "",
       "prerequisites": [
@@ -33,7 +33,7 @@
     {
       "slug": "greens-theorem",
       "title": "Green's Theorem in the Plane",
-      "week": 1,
+      "week": 0,
       "category": "General",
       "summary": "",
       "prerequisites": [

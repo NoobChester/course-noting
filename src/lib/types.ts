@@ -104,6 +104,8 @@ export interface ConceptMeta {
   slug: string;
   title: string;
   week: number;
+  chapter?: number;
+  order?: number;
   category: string;
   summary: string;
   prerequisites: string[];

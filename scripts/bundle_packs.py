@@ -143,6 +143,145 @@ def split_question_content(body):
         "official": official
     }
 
+CHAPTER_REGEX = re.compile(r"\bCh(?:apter)?\s*0*(\d+)\b", re.IGNORECASE)
+INF_RANK = 10**12
+
+def _parse_chapter_from_text(text):
+    if not text:
+        return None
+    counts = {}
+    for m in CHAPTER_REGEX.finditer(text):
+        num = int(m.group(1))
+        if num <= 0:
+            continue
+        if num in counts:
+            counts[num][0] += 1
+        else:
+            counts[num] = [1, m.start()]
+    if not counts:
+        return None
+    best_num = min(counts.keys(), key=lambda n: (-counts[n][0], counts[n][1]))
+    return best_num
+
+def extract_concept_chapter(concept, linked_questions=None):
+    ch = concept.get("chapter")
+    if isinstance(ch, (int, float)) and ch > 0:
+        return int(ch)
+    if linked_questions:
+        q_chapters = []
+        for q in linked_questions:
+            q_ch = q.get("chapter")
+            if isinstance(q_ch, (int, float)) and q_ch > 0:
+                q_chapters.append(int(q_ch))
+            else:
+                from_src = _parse_chapter_from_text(q.get("source", ""))
+                if from_src is not None:
+                    q_chapters.append(from_src)
+        if q_chapters:
+            return min(q_chapters)
+    from_summary = _parse_chapter_from_text(concept.get("summary", ""))
+    if from_summary is not None:
+        return from_summary
+    return _parse_chapter_from_text(concept.get("content", ""))
+
+def sort_concepts(concepts, mode="chapter", questions=None, lectures=None):
+    if len(concepts) <= 1:
+        return list(concepts)
+
+    questions_by_slug = {}
+    question_rank_by_slug = {}
+    for q in questions or []:
+        w = q.get("week", 0)
+        n = q.get("number", 0)
+        q_rank = (w if isinstance(w, (int, float)) and w > 0 else 999) * 100000 + (
+            n if isinstance(n, (int, float)) and n > 0 else 99999
+        )
+        for slug in q.get("concepts") or []:
+            questions_by_slug.setdefault(slug, []).append(q)
+            if slug not in question_rank_by_slug or q_rank < question_rank_by_slug[slug]:
+                question_rank_by_slug[slug] = q_rank
+
+    lecture_rank_by_slug = {}
+    for lec in lectures or []:
+        w = lec.get("week", 0)
+        ln = lec.get("lectureNumber")
+        l_rank = (w if isinstance(w, (int, float)) and w > 0 else 999) * 1000 + (
+            ln if isinstance(ln, (int, float)) else 999
+        )
+        for slug in lec.get("linkedConcepts") or []:
+            if slug not in lecture_rank_by_slug or l_rank < lecture_rank_by_slug[slug]:
+                lecture_rank_by_slug[slug] = l_rank
+
+    metrics = {}
+    buckets = {}
+    for c in concepts:
+        slug = c["slug"]
+        w = c.get("week", 0)
+        week_rank = int(w) if isinstance(w, (int, float)) and w > 0 else INF_RANK
+        derived_ch = extract_concept_chapter(c, questions_by_slug.get(slug))
+        ch_rank = derived_ch if derived_ch is not None else INF_RANK
+        bucket = derived_ch if (mode == "chapter" and derived_ch is not None) else week_rank
+        order_val = c.get("order")
+        order_rank = int(order_val) if isinstance(order_val, (int, float)) else INF_RANK
+
+        metrics[slug] = (
+            order_rank,
+            ch_rank if mode == "chapter" else lecture_rank_by_slug.get(slug, INF_RANK),
+            week_rank if mode == "chapter" else question_rank_by_slug.get(slug, INF_RANK),
+            question_rank_by_slug.get(slug, INF_RANK) if mode == "chapter" else ch_rank,
+            lecture_rank_by_slug.get(slug, INF_RANK) if mode == "chapter" else 0,
+            c.get("title") or slug,
+            slug,
+        )
+        buckets.setdefault(bucket, []).append(c)
+
+    result = []
+    for bucket_key in sorted(buckets.keys()):
+        group = buckets[bucket_key]
+        if len(group) <= 1:
+            result.extend(group)
+            continue
+
+        by_slug = {c["slug"]: c for c in group}
+        indeg = {c["slug"]: 0 for c in group}
+        adj = {c["slug"]: [] for c in group}
+
+        for c in group:
+            seen_pre = set()
+            for pre in c.get("prerequisites") or []:
+                if pre == c["slug"] or pre not in by_slug or pre in seen_pre:
+                    continue
+                seen_pre.add(pre)
+                adj[pre].append(c["slug"])
+                indeg[c["slug"]] += 1
+
+        ready = [c for c in group if indeg[c["slug"]] == 0]
+        ready.sort(key=lambda c: metrics[c["slug"]])
+        ordered_slugs = set()
+
+        while ready:
+            curr = ready.pop(0)
+            if curr["slug"] in ordered_slugs:
+                continue
+            ordered_slugs.add(curr["slug"])
+            result.append(curr)
+
+            added = False
+            for nxt in adj[curr["slug"]]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0 and nxt not in ordered_slugs:
+                    ready.append(by_slug[nxt])
+                    added = True
+            if added:
+                ready.sort(key=lambda c: metrics[c["slug"]])
+
+        if len(ordered_slugs) < len(group):
+            rem = [c for c in group if c["slug"] not in ordered_slugs]
+            rem.sort(key=lambda c: metrics[c["slug"]])
+            result.extend(rem)
+
+    return result
+
 def bundle_course(parent_dir, course_folder):
     course_path = os.path.join(parent_dir, course_folder)
     cfg_path = os.path.join(course_path, "course.json")
@@ -167,15 +306,20 @@ def bundle_course(parent_dir, course_folder):
                 continue
             c_meta, c_content = parse_markdown_with_frontmatter(os.path.join(concepts_dir, fname))
             slug = c_meta.get("slug", fname[:-3])
-            concepts.append({
+            concept_obj = {
                 "slug": slug,
                 "title": c_meta.get("title", slug.replace("-", " ").title()),
-                "week": c_meta.get("week", 1),
+                "week": c_meta.get("week", 0),
                 "category": c_meta.get("category", "General"),
                 "summary": c_meta.get("summary", ""),
                 "prerequisites": c_meta.get("prerequisites", []),
                 "content": c_content
-            })
+            }
+            if isinstance(c_meta.get("chapter"), int):
+                concept_obj["chapter"] = c_meta["chapter"]
+            if isinstance(c_meta.get("order"), int):
+                concept_obj["order"] = c_meta["order"]
+            concepts.append(concept_obj)
 
     # 2. Parse Questions (Layer 1)
     questions = []
@@ -209,16 +353,7 @@ def bundle_course(parent_dir, course_folder):
     # Sort questions by number
     questions.sort(key=lambda q: q["number"])
 
-    # Build Layer 1 Pack
-    base_pack = {
-        "version": "1.0",
-        "layer": "base",
-        "course": course_meta,
-        "concepts": concepts,
-        "questions": questions
-    }
-
-    # 3. Parse Lectures (Layer 2)
+    # 3. Parse Lectures (Layer 2) — parsed before finalizing base_pack so concepts can use lecture/question metadata
     lectures = []
     all_insights = []
     all_question_hints = []
@@ -257,6 +392,18 @@ def bundle_course(parent_dir, course_folder):
             lectures.append(lec_obj)
             all_insights.extend(insights)
             all_question_hints.extend(q_hints)
+
+    # Sort concepts in canonical Chapter Order by default
+    concepts = sort_concepts(concepts, mode="chapter", questions=questions, lectures=lectures)
+
+    # Build Layer 1 Pack
+    base_pack = {
+        "version": "1.0",
+        "layer": "base",
+        "course": course_meta,
+        "concepts": concepts,
+        "questions": questions
+    }
 
     # Build Layer 2 Pack
     lecture_pack = {

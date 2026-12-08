@@ -6,10 +6,12 @@ import {
   CourseMeta,
   CourseUserState,
   FullBackupPayload,
+  LectureNote,
   Question,
   QuestionMeta,
   UserQuestionData
 } from "./types";
+import { sortConcepts } from "./concept-sort";
 import {
   applyLectureHintsToQuestion,
   applyLectureInsightsToConcepts,
@@ -220,6 +222,7 @@ export interface StudyCourseBundle {
   courseMeta: CourseMeta | null;
   concepts: Concept[];
   questions: QuestionMeta[];
+  lectures: LectureNote[];
   fullQuestionsMap: Record<string, Question>;
   source: "local-api" | "static-pack";
 }
@@ -278,19 +281,25 @@ export async function fetchStudyCourseBundle(
           ) || null;
 
         const baseConcepts = Array.isArray(rawConcepts) ? rawConcepts : [];
+        const safeQuestions = Array.isArray(questions) ? questions : [];
+        const lectures = lecturePack?.lectures || [];
         const enrichedConcepts =
           layer2Active && lecturePack
             ? applyLectureInsightsToConcepts(baseConcepts, lecturePack.insights || [], {
                 courseId: cleanId,
-                lectures: lecturePack.lectures || []
+                lectures
               })
             : baseConcepts;
 
         return {
           courseId: cleanId,
           courseMeta,
-          concepts: enrichedConcepts,
-          questions: Array.isArray(questions) ? questions : [],
+          concepts: sortConcepts(enrichedConcepts, "chapter", {
+            questions: safeQuestions,
+            lectures
+          }),
+          questions: safeQuestions,
+          lectures,
           fullQuestionsMap: {},
           source: "local-api"
         };
@@ -312,6 +321,7 @@ export async function fetchStudyCourseBundle(
       courseMeta: null,
       concepts: [],
       questions: [],
+      lectures: [],
       fullQuestionsMap: {},
       source: "static-pack"
     };
@@ -338,8 +348,12 @@ export async function fetchStudyCourseBundle(
   return {
     courseId: cleanId,
     courseMeta: merged.course,
-    concepts: conceptsWithLinks,
+    concepts: sortConcepts(conceptsWithLinks, "chapter", {
+      questions: metaList,
+      lectures: merged.lectures
+    }),
     questions: metaList,
+    lectures: merged.lectures,
     fullQuestionsMap: fullMap,
     source: "static-pack"
   };
