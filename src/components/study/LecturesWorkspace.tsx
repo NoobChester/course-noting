@@ -15,6 +15,8 @@ import {
   HelpCircle,
   Layers,
   Lock,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Search,
   Sparkles,
@@ -156,6 +158,7 @@ export function LecturesWorkspace() {
 
   const [manualLectureId, setManualLectureId] = useState<string>("");
   const [rightMode, setRightMode] = useState<RightPanelMode>("feed");
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [insightSearch, setInsightSearch] = useState<string>("");
   const [transcriptSearch, setTranscriptSearch] = useState<string>("");
@@ -740,9 +743,30 @@ export function LecturesWorkspace() {
                   Week {activeLecture.week}
                   {activeLecture.date ? ` • ${activeLecture.date}` : ""}
                 </span>
-                <span className="px-2.5 py-1 rounded-lg bg-indigo-950/60 border border-indigo-500/30 text-indigo-300 font-semibold">
-                  {insightCounts.all} Takeaways
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setRightCollapsed((c) => !c)}
+                  aria-expanded={!rightCollapsed}
+                  title={
+                    rightCollapsed
+                      ? "Show lecture insights panel"
+                      : "Shrink lecture insights panel"
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition cursor-pointer ${
+                    rightCollapsed
+                      ? "bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white shadow-sm"
+                      : "bg-indigo-950/60 hover:bg-indigo-950 border-indigo-500/30 text-indigo-300"
+                  }`}
+                >
+                  {rightCollapsed ? (
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelRightClose className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {rightCollapsed ? `Show Insights (${insightCounts.all})` : `${insightCounts.all} Takeaways`}
+                  </span>
+                </button>
               </>
             )}
           </div>
@@ -763,10 +787,14 @@ export function LecturesWorkspace() {
         )}
       </div>
 
-      {/* Strict 2-Panel Split */}
+      {/* Strict 2-Panel Split (Left expands full width when Right is shrunk) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT PANEL: Audio Player + Cleaned Transcript */}
-        <section className="lg:col-span-6 rounded-2xl bg-zinc-950 border border-zinc-800 overflow-hidden relative">
+        <section
+          className={`${
+            rightCollapsed ? "lg:col-span-12" : "lg:col-span-6"
+          } rounded-2xl bg-zinc-950 border border-zinc-800 overflow-hidden relative transition-all`}
+        >
           <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-cyan-400" />
@@ -775,32 +803,47 @@ export function LecturesWorkspace() {
               </h2>
             </div>
 
-            {leftPanelCompletelyUnavailable ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-[10px] font-semibold text-zinc-400">
-                <Lock className="w-2.5 h-2.5" />
-                <span>Media Unavailable</span>
-              </span>
-            ) : hasTranscript ? (
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
-                  matchedMedia.transcriptKind === "clean"
-                    ? "bg-emerald-950/60 border-emerald-500/35 text-emerald-300"
-                    : "bg-amber-950/60 border-amber-500/35 text-amber-300"
-                }`}
-              >
-                <HardDrive className="w-2.5 h-2.5" />
-                <span>
-                  {matchedMedia.transcriptKind === "clean"
-                    ? "Cleaned Transcript"
-                    : "Raw Transcript Fallback"}
-                  {matchedMedia.sourceLocation === "browser" ? " (.cnpack)" : ""}
+            <div className="flex flex-wrap items-center gap-2">
+              {leftPanelCompletelyUnavailable ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-[10px] font-semibold text-zinc-400">
+                  <Lock className="w-2.5 h-2.5" />
+                  <span>Media Unavailable</span>
                 </span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-[10px] font-semibold text-zinc-400">
-                Audio Only
-              </span>
-            )}
+              ) : hasTranscript ? (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                    matchedMedia.transcriptKind === "clean"
+                      ? "bg-emerald-950/60 border-emerald-500/35 text-emerald-300"
+                      : "bg-amber-950/60 border-amber-500/35 text-amber-300"
+                  }`}
+                >
+                  <HardDrive className="w-2.5 h-2.5" />
+                  <span>
+                    {matchedMedia.transcriptKind === "clean"
+                      ? "Cleaned Transcript"
+                      : "Raw Transcript Fallback"}
+                    {matchedMedia.sourceLocation === "browser" ? " (.cnpack)" : ""}
+                  </span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-[10px] font-semibold text-zinc-400">
+                  Audio Only
+                </span>
+              )}
+
+              {rightCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setRightCollapsed(false)}
+                  aria-expanded={false}
+                  title="Expand lecture insights panel"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold transition cursor-pointer shadow-sm"
+                >
+                  <PanelRightOpen className="w-3.5 h-3.5" />
+                  <span>Show Insights ({insightCounts.all})</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Grey-out overlay only when BOTH audio and transcript are missing */}
@@ -998,6 +1041,7 @@ export function LecturesWorkspace() {
         </section>
 
         {/* RIGHT PANEL: Insights Feed, Question Hints & Lecture Notes */}
+        {!rightCollapsed && (
         <section className="lg:col-span-6 rounded-2xl bg-zinc-950 border border-zinc-800 overflow-hidden">
           <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1027,27 +1071,40 @@ export function LecturesWorkspace() {
               </button>
             </div>
 
-            {rightMode === "feed" && (
-              <div className="relative w-full sm:w-52">
-                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={insightSearch}
-                  onChange={(e) => setInsightSearch(e.target.value)}
-                  placeholder="Search insights..."
-                  className="w-full pl-8 pr-7 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
-                />
-                {insightSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setInsightSearch("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+              {rightMode === "feed" && (
+                <div className="relative flex-1 sm:w-48">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={insightSearch}
+                    onChange={(e) => setInsightSearch(e.target.value)}
+                    placeholder="Search insights..."
+                    className="w-full pl-8 pr-7 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
+                  />
+                  {insightSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setInsightSearch("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setRightCollapsed(true)}
+                aria-expanded={true}
+                title="Shrink insights panel to expand transcript to full width"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-semibold text-zinc-300 hover:text-white transition cursor-pointer shrink-0"
+              >
+                <PanelRightClose className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Shrink</span>
+              </button>
+            </div>
           </div>
 
           {rightMode === "feed" ? (
@@ -1244,6 +1301,7 @@ export function LecturesWorkspace() {
             </div>
           )}
         </section>
+        )}
       </div>
     </div>
   );
