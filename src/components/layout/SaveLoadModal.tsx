@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BookOpen,
   Check,
   CheckCircle2,
@@ -40,6 +41,7 @@ import {
   UserQuestionData
 } from "@/lib/types";
 import { computeBackupStats, formatBackupString, sanitizeCourseId } from "@/lib/backup-format";
+import { decodeCnpackFileBytes, encodeCnpackZip } from "@/lib/cnpack";
 import {
   fetchBasePack,
   fetchLecturePack,
@@ -62,12 +64,18 @@ import {
   PRESET_FULL
 } from "@/lib/selective-export";
 
-export type SaveLoadTab = "selective" | "save" | "load" | "cnpack" | "reset";
+export type SaveLoadTab = "import_export" | "selective" | "save" | "reset";
+export type SaveLoadTabInput = SaveLoadTab | "cnpack" | "load";
+
+export function normalizeSaveLoadTab(tab?: SaveLoadTabInput): SaveLoadTab {
+  if (!tab || tab === "cnpack" || tab === "load") return "import_export";
+  return tab;
+}
 
 interface SaveLoadModalProps {
   onClose: () => void;
   activeCourseId: string;
-  initialTab?: SaveLoadTab;
+  initialTab?: SaveLoadTabInput;
 }
 
 const EMPTY_STATS: BackupStats = {
@@ -78,7 +86,7 @@ const EMPTY_STATS: BackupStats = {
   totalWithSolutions: 0
 };
 
-function downloadBlob(content: string, filename: string, mimeType: string) {
+function downloadBlob(content: BlobPart, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -93,13 +101,13 @@ function downloadBlob(content: string, filename: string, mimeType: string) {
 export function SaveLoadModal({
   onClose,
   activeCourseId,
-  initialTab = "selective"
+  initialTab = "import_export"
 }: SaveLoadModalProps) {
   const router = useRouter();
   const { isLocal, isStatic, isChecking } = useRuntimeMode();
   const cleanCourseId = sanitizeCourseId(activeCourseId) || "sample1001";
 
-  const [activeTab, setActiveTab] = useState<SaveLoadTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<SaveLoadTab>(() => normalizeSaveLoadTab(initialTab));
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Full Backup State
@@ -401,18 +409,21 @@ export function SaveLoadModal({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = String(event.target?.result || "");
+    try {
+      const buffer = await file.arrayBuffer();
+      const content = await decodeCnpackFileBytes(buffer);
       setInputString(content);
       setStatusMessage(null);
-      setActiveTab("load");
-    };
-    reader.readAsText(file);
-    e.target.value = "";
+      setActiveTab("import_export");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to read file.";
+      setStatusMessage({ type: "error", text: msg });
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const handleRestore = async () => {
@@ -441,7 +452,7 @@ export function SaveLoadModal({
     }
   };
 
-  const handleExportStaticCnpack = () => {
+  const handleExportStaticCnpack = async () => {
     if (!basePack) return;
     const cleanCode = courseCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
     const cnpack = {
@@ -454,11 +465,8 @@ export function SaveLoadModal({
       },
       workspaceFiles: {}
     };
-    downloadBlob(
-      JSON.stringify(cnpack, null, 2),
-      `${cleanCode}_coursebook.cnpack`,
-      "application/json"
-    );
+    const zipBuffer = await encodeCnpackZip(cnpack);
+    downloadBlob(zipBuffer, `${cleanCode}_coursebook.cnpack`, "application/zip");
   };
 
   const handleImportCnpackFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -468,7 +476,8 @@ export function SaveLoadModal({
     setStatusMessage(null);
 
     try {
-      const text = await file.text();
+      const buffer = await file.arrayBuffer();
+      const text = await decodeCnpackFileBytes(buffer);
       const res = await applyImportPack(text, "merge", { isLocal });
       if (!res.success) {
         throw new Error(res.message);
@@ -524,10 +533,9 @@ export function SaveLoadModal({
   };
 
   const tabs: Array<{ id: SaveLoadTab; label: string; icon: React.ComponentType<{ className?: string }>; accent?: string }> = [
+    { id: "import_export", label: "Import / Export", icon: ArrowLeftRight, accent: "text-violet-400" },
     { id: "selective", label: "Selective Share", icon: SlidersHorizontal },
     { id: "save", label: "Full Backup", icon: Database },
-    { id: "load", label: "Import / Restore", icon: Upload },
-    { id: "cnpack", label: "Course Pack (.cnpack)", icon: Sparkles, accent: "text-violet-400" },
     { id: "reset", label: "Clean Slate", icon: Trash2, accent: "text-rose-400" }
   ];
 
@@ -598,7 +606,7 @@ export function SaveLoadModal({
             const activeStyle =
               tab.id === "reset"
                 ? "border-rose-500 text-rose-400"
-                : tab.id === "cnpack"
+                : tab.id === "import_export"
                 ? "border-violet-500 text-violet-400"
                 : "border-indigo-500 text-indigo-400";
 
@@ -642,7 +650,241 @@ export function SaveLoadModal({
             </div>
           )}
 
-          {/* TAB 1: SELECTIVE EXPORT & SHARE */}
+          {/* TAB 1: IMPORT / EXPORT (.cnpack & Backup Restore) */}
+          {activeTab === "import_export" && (
+            <div className="space-y-6">
+              <div className="p-4 rounded-xl bg-violet-950/20 border border-violet-500/30 space-y-2">
+                <div className="flex items-center gap-2 text-violet-300 font-bold text-xs">
+                  <Sparkles className="w-4 h-4 text-violet-400" />
+                  <span>Portable Course Pack (.cnpack)</span>
+                </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  A <code className="text-violet-300 font-mono">.cnpack</code> archive bundles a
+                  course&apos;s interactive web packs (questions, concepts, lecture insights)
+                  {isLocal
+                    ? " together with structured markdown, dossiers, exam guides, and LaTeX source files from courses/."
+                    : ". In browser mode, importing loads the course directly into localStorage; run Local Studio to unpack raw markdown and LaTeX files to disk."}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Download className="w-4 h-4 text-indigo-400" />
+                      <span>Export {courseCode} Pack</span>
+                    </h3>
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      {isLocal
+                        ? "Download a compressed .cnpack containing live course packs plus dossiers, exam guides, and LaTeX workspace files."
+                        : "Download a compressed .cnpack containing the web question, concept, and lecture packs for this course."}
+                    </p>
+                  </div>
+
+                  {isLocal ? (
+                    <a
+                      href={`/api/courses/pack?course=${encodeURIComponent(cleanCourseId)}`}
+                      download={`${courseCode.toUpperCase().replace(/[^A-Z0-9]/g, "")}_coursebook.cnpack`}
+                      className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-indigo-600/25 text-center"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download .cnpack Archive</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!basePack}
+                      onClick={() => void handleExportStaticCnpack()}
+                      className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-indigo-600/25"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download .cnpack Archive</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Upload className="w-4 h-4 text-emerald-400" />
+                      <span>Quick Import Course Pack</span>
+                    </h3>
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      {isLocal
+                        ? "Unpack a classmate's .cnpack into courses/<CODE>/, register it in the local catalog, and open it immediately."
+                        : "Load a classmate's .cnpack into browser storage so you can study it offline in Static mode."}
+                    </p>
+                  </div>
+
+                  <label className="w-full py-2.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-sm text-center">
+                    {loading ? (
+                      <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+                    ) : (
+                      <Upload className="w-4 h-4 text-emerald-400" />
+                    )}
+                    <span>{loading ? "Unpacking..." : "Select .cnpack File"}</span>
+                    <input
+                      type="file"
+                      accept=".cnpack,.json"
+                      disabled={loading}
+                      onChange={handleImportCnpackFile}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Universal Import / Restore from String or File */}
+              <div className="border-t border-zinc-800 pt-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-zinc-300">
+                    Restore Backup / Shared Pack (Paste String or Preview File)
+                  </label>
+                  <div className="flex items-center gap-2 text-xs shrink-0">
+                    <span className="text-zinc-500">Mode:</span>
+                    <button
+                      type="button"
+                      onClick={() => setImportMode("merge")}
+                      className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                        importMode === "merge"
+                          ? "bg-indigo-600 text-white"
+                          : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Merge
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportMode("replace")}
+                      className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                        importMode === "replace"
+                          ? "bg-amber-600 text-white"
+                          : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Replace
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  value={inputString}
+                  onChange={(e) => setInputString(e.target.value)}
+                  placeholder="Paste CNBACKUP:v1 string, shared pack string/JSON, or .cnpack JSON here..."
+                  rows={4}
+                  className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500 resize-none"
+                />
+
+                {inputString.trim() && !importSummary && (
+                  <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-700/40 text-xs text-amber-200 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>
+                      Input could not be parsed as a valid CNBACKUP string, course pack JSON, or .cnpack archive.
+                    </span>
+                  </div>
+                )}
+
+                {importSummary && (
+                  <div className="p-4 rounded-xl bg-indigo-950/40 border border-indigo-800/60 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-indigo-300 flex items-center gap-1.5 min-w-0">
+                        <GraduationCap className="w-4 h-4 shrink-0" />
+                        <span className="truncate">
+                          Preview: {importSummary.courseCode}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0 ${
+                          importSummary.hasPrivateMetrics
+                            ? "bg-amber-950 text-amber-300 border border-amber-800"
+                            : "bg-emerald-950 text-emerald-300 border border-emerald-800"
+                        }`}
+                      >
+                        {importSummary.kind === "full_backup"
+                          ? "Full Backup"
+                          : importSummary.kind === "cnpack"
+                          ? ".cnpack Archive"
+                          : importSummary.hasPrivateMetrics
+                          ? "Includes Personal Stats"
+                          : "Clean Classmate Pack"}
+                      </span>
+                    </div>
+
+                    {importSummary.courseName && (
+                      <div className="text-[11px] text-zinc-400">{importSummary.courseName}</div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+                      <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
+                        <div className="text-zinc-500">Questions</div>
+                        <div className="font-bold text-zinc-200">{importSummary.questionCount}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
+                        <div className="text-zinc-500">
+                          {importSummary.kind === "full_backup" ? "Mastered" : "Concepts"}
+                        </div>
+                        <div className="font-bold text-zinc-200">
+                          {importSummary.kind === "full_backup"
+                            ? importSummary.masteredCount ?? 0
+                            : importSummary.conceptCount}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
+                        <div className="text-zinc-500">
+                          {importSummary.kind === "cnpack" ? "Workspace Files" : "Lectures"}
+                        </div>
+                        <div className="font-bold text-zinc-200">
+                          {importSummary.kind === "cnpack"
+                            ? importSummary.workspaceFileCount ?? 0
+                            : importSummary.lectureCount}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
+                        <div className="text-zinc-500">Solutions</div>
+                        <div className="font-bold text-amber-300">
+                          {importSummary.writtenSolutionCount}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={loading || !importSummary}
+                    onClick={handleRestore}
+                    className="flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition cursor-pointer shadow-md"
+                  >
+                    {loading ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Importing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-4 h-4" />
+                        <span>Confirm &amp; Import</span>
+                      </>
+                    )}
+                  </button>
+
+                  <label className="py-2.5 px-4 rounded-xl font-bold text-xs flex items-center gap-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer border border-zinc-700">
+                    <FileText className="w-4 h-4" />
+                    <span>Choose File</span>
+                    <input
+                      type="file"
+                      accept=".json,.txt,.cnpack"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: SELECTIVE EXPORT & SHARE */}
           {activeTab === "selective" && (
             <div className="space-y-6">
               {!mergedData ? (
@@ -1177,243 +1419,7 @@ export function SaveLoadModal({
             </div>
           )}
 
-          {/* TAB 3: IMPORT / RESTORE */}
-          {activeTab === "load" && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-zinc-300">
-                  Paste Save String or Load File
-                </label>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-zinc-500">Mode:</span>
-                  <button
-                    type="button"
-                    onClick={() => setImportMode("merge")}
-                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                      importMode === "merge"
-                        ? "bg-indigo-600 text-white"
-                        : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    Merge
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportMode("replace")}
-                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                      importMode === "replace"
-                        ? "bg-amber-600 text-white"
-                        : "bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    Replace
-                  </button>
-                </div>
-              </div>
-
-              <textarea
-                value={inputString}
-                onChange={(e) => setInputString(e.target.value)}
-                placeholder="Paste CNBACKUP:v1 string, shared pack string/JSON, or .cnpack JSON here..."
-                rows={4}
-                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500 resize-none"
-              />
-
-              {inputString.trim() && !importSummary && (
-                <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-700/40 text-xs text-amber-200 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    Input could not be parsed as a valid CNBACKUP string, course pack JSON, or .cnpack archive.
-                  </span>
-                </div>
-              )}
-
-              {importSummary && (
-                <div className="p-4 rounded-xl bg-indigo-950/40 border border-indigo-800/60 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-bold text-indigo-300 flex items-center gap-1.5 min-w-0">
-                      <GraduationCap className="w-4 h-4 shrink-0" />
-                      <span className="truncate">
-                        Preview: {importSummary.courseCode}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0 ${
-                        importSummary.hasPrivateMetrics
-                          ? "bg-amber-950 text-amber-300 border border-amber-800"
-                          : "bg-emerald-950 text-emerald-300 border border-emerald-800"
-                      }`}
-                    >
-                      {importSummary.kind === "full_backup"
-                        ? "Full Backup"
-                        : importSummary.kind === "cnpack"
-                        ? ".cnpack Archive"
-                        : importSummary.hasPrivateMetrics
-                        ? "Includes Personal Stats"
-                        : "Clean Classmate Pack"}
-                    </span>
-                  </div>
-
-                  {importSummary.courseName && (
-                    <div className="text-[11px] text-zinc-400">{importSummary.courseName}</div>
-                  )}
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
-                    <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
-                      <div className="text-zinc-500">Questions</div>
-                      <div className="font-bold text-zinc-200">{importSummary.questionCount}</div>
-                    </div>
-                    <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
-                      <div className="text-zinc-500">
-                        {importSummary.kind === "full_backup" ? "Mastered" : "Concepts"}
-                      </div>
-                      <div className="font-bold text-zinc-200">
-                        {importSummary.kind === "full_backup"
-                          ? importSummary.masteredCount ?? 0
-                          : importSummary.conceptCount}
-                      </div>
-                    </div>
-                    <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
-                      <div className="text-zinc-500">
-                        {importSummary.kind === "cnpack" ? "Workspace Files" : "Lectures"}
-                      </div>
-                      <div className="font-bold text-zinc-200">
-                        {importSummary.kind === "cnpack"
-                          ? importSummary.workspaceFileCount ?? 0
-                          : importSummary.lectureCount}
-                      </div>
-                    </div>
-                    <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
-                      <div className="text-zinc-500">Solutions</div>
-                      <div className="font-bold text-amber-300">
-                        {importSummary.writtenSolutionCount}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={loading || !importSummary}
-                  onClick={handleRestore}
-                  className="flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition cursor-pointer shadow-md"
-                >
-                  {loading ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Importing...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4" />
-                      <span>Confirm &amp; Import</span>
-                    </>
-                  )}
-                </button>
-
-                <label className="py-2.5 px-4 rounded-xl font-bold text-xs flex items-center gap-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer border border-zinc-700">
-                  <FileText className="w-4 h-4" />
-                  <span>Choose File</span>
-                  <input
-                    type="file"
-                    accept=".json,.txt,.cnpack"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: COURSE PACK (.cnpack) */}
-          {activeTab === "cnpack" && (
-            <div className="space-y-6">
-              <div className="p-4 rounded-xl bg-violet-950/20 border border-violet-500/30 space-y-2">
-                <div className="flex items-center gap-2 text-violet-300 font-bold text-xs">
-                  <Sparkles className="w-4 h-4 text-violet-400" />
-                  <span>Portable Course Pack (.cnpack)</span>
-                </div>
-                <p className="text-xs text-zinc-300 leading-relaxed">
-                  A <code className="text-violet-300 font-mono">.cnpack</code> archive bundles a
-                  course&apos;s interactive web packs (questions, concepts, lecture insights)
-                  {isLocal
-                    ? " together with structured markdown, dossiers, exam guides, and LaTeX source files from courses/."
-                    : ". In browser mode, importing loads the course directly into localStorage; run Local Studio to unpack raw markdown and LaTeX files to disk."}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 flex flex-col justify-between">
-                  <div className="space-y-1.5">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Download className="w-4 h-4 text-indigo-400" />
-                      <span>Export {courseCode} Pack</span>
-                    </h3>
-                    <p className="text-xs text-zinc-400 leading-relaxed">
-                      {isLocal
-                        ? "Download a clean .cnpack containing live course packs plus markdown, dossiers, and LaTeX workspace files."
-                        : "Download a portable .cnpack containing the web question, concept, and lecture packs for this course."}
-                    </p>
-                  </div>
-
-                  {isLocal ? (
-                    <a
-                      href={`/api/courses/pack?course=${encodeURIComponent(cleanCourseId)}`}
-                      download={`${courseCode.toUpperCase().replace(/[^A-Z0-9]/g, "")}_coursebook.cnpack`}
-                      className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-indigo-600/25 text-center"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Download .cnpack Archive</span>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!basePack}
-                      onClick={handleExportStaticCnpack}
-                      className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-indigo-600/25"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Download .cnpack Archive</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 flex flex-col justify-between">
-                  <div className="space-y-1.5">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Upload className="w-4 h-4 text-emerald-400" />
-                      <span>Import Course Pack</span>
-                    </h3>
-                    <p className="text-xs text-zinc-400 leading-relaxed">
-                      {isLocal
-                        ? "Unpack a classmate's .cnpack into courses/<CODE>/, register it in the local catalog, and open it immediately."
-                        : "Load a classmate's .cnpack into browser storage so you can study it offline in Static mode."}
-                    </p>
-                  </div>
-
-                  <label className="w-full py-2.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-sm text-center">
-                    {loading ? (
-                      <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
-                    ) : (
-                      <Upload className="w-4 h-4 text-emerald-400" />
-                    )}
-                    <span>{loading ? "Unpacking..." : "Select .cnpack File"}</span>
-                    <input
-                      type="file"
-                      accept=".cnpack,.json"
-                      disabled={loading}
-                      onChange={handleImportCnpackFile}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 5: CLEAN SLATE */}
+          {/* TAB 4: CLEAN SLATE */}
           {activeTab === "reset" && (
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-2 text-xs leading-relaxed text-zinc-300">

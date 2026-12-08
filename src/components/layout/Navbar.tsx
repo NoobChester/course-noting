@@ -14,12 +14,18 @@ import {
   Globe,
   BookOpen,
   Layers,
-  Database
+  Database,
+  Headphones
 } from "lucide-react";
 import { CourseMeta } from "@/lib/types";
 import { getCourseCatalog, setActiveCourseId } from "@/lib/pack-loader";
 import { useRuntimeMode } from "@/lib/runtime-mode";
-import { SaveLoadModal, SaveLoadTab } from "./SaveLoadModal";
+import {
+  normalizeSaveLoadTab,
+  SaveLoadModal,
+  SaveLoadTab,
+  SaveLoadTabInput
+} from "./SaveLoadModal";
 
 const DEFAULT_COURSE: CourseMeta = {
   id: "sample1001",
@@ -38,7 +44,7 @@ export function Navbar() {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [saveLoadOpen, setSaveLoadOpen] = useState(false);
-  const [saveLoadTab, setSaveLoadTab] = useState<SaveLoadTab>("selective");
+  const [saveLoadTab, setSaveLoadTab] = useState<SaveLoadTab>("import_export");
 
   const loadCourses = useCallback(async (preferredCourseId?: string) => {
     if (isChecking) return;
@@ -117,7 +123,9 @@ export function Navbar() {
       void loadCourses();
     };
     const handleOpenSaveLoad = (e: Event) => {
-      const tab = (e as CustomEvent<{ tab?: SaveLoadTab }>).detail?.tab || "selective";
+      const tab = normalizeSaveLoadTab(
+        (e as CustomEvent<{ tab?: SaveLoadTabInput }>).detail?.tab
+      );
       setSaveLoadTab(tab);
       setSaveLoadOpen(true);
       setMobileMenuOpen(false);
@@ -142,7 +150,8 @@ export function Navbar() {
     if (
       pathname.startsWith("/ingestion") ||
       pathname.startsWith("/concepts") ||
-      pathname.startsWith("/questions")
+      pathname.startsWith("/questions") ||
+      pathname.startsWith("/lectures")
     ) {
       router.replace(`${pathname}?course=${encoded}`);
     } else {
@@ -154,6 +163,7 @@ export function Navbar() {
   const navLinks = [
     { href: "/", matchPath: "/", label: "Courses", icon: GraduationCap },
     { href: `/ingestion${courseQuery}`, matchPath: "/ingestion", label: "Ingestion", icon: Download },
+    { href: `/lectures${courseQuery}`, matchPath: "/lectures", label: "Lectures", icon: Headphones },
     { href: `/concepts${courseQuery}`, matchPath: "/concepts", label: "Concepts", icon: BookOpen },
     { href: `/questions${courseQuery}`, matchPath: "/questions", label: "Questions", icon: Layers }
   ];
@@ -277,7 +287,7 @@ export function Navbar() {
               <button
                 type="button"
                 onClick={() => {
-                  setSaveLoadTab("selective");
+                  setSaveLoadTab("import_export");
                   setSaveLoadOpen(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer ml-1"
@@ -359,7 +369,7 @@ export function Navbar() {
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  setSaveLoadTab("selective");
+                  setSaveLoadTab("import_export");
                   setSaveLoadOpen(true);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-zinc-200 hover:text-white bg-zinc-900/70 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer mt-2"

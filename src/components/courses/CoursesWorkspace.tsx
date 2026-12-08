@@ -334,7 +334,7 @@ export function CoursesWorkspace() {
             type="button"
             onClick={() =>
               window.dispatchEvent(
-                new CustomEvent("cn_open_save_load", { detail: { tab: "cnpack" } })
+                new CustomEvent("cn_open_save_load", { detail: { tab: "import_export" } })
               )
             }
             className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold transition flex items-center gap-2 cursor-pointer"

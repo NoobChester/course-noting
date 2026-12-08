@@ -11,6 +11,7 @@ import {
   resolveCourseFolder
 } from "@/lib/file-service";
 import { sanitizeCourseId } from "@/lib/backup-format";
+import { decodeCnpackFileBytes, encodeCnpackZip } from "@/lib/cnpack";
 import {
   CourseBasePack,
   CourseLecturePack,
@@ -71,6 +72,14 @@ async function collectWorkspaceTextFiles(
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (!ALLOWED_TEXT_EXTS.has(ext)) continue;
+        // concepts/*.md and questions/*.md are already included in webPacks.base
+        // and materialized on import by POST /api/courses/pack.
+        if (
+          ext === ".md" &&
+          (rel.startsWith("concepts/") || rel.startsWith("questions/"))
+        ) {
+          continue;
+        }
         // Skip bulky scraped/extra caches if huge (> 2 MB)
         try {
           const stat = await fs.stat(fullPath);
@@ -157,9 +166,10 @@ export async function GET(req: Request) {
       workspaceFiles
     };
 
-    return new NextResponse(JSON.stringify(cnpack, null, 2), {
+    const zipBuffer = await encodeCnpackZip(cnpack);
+    return new NextResponse(zipBuffer, {
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="${cleanCode}_coursebook.cnpack"`
       }
     });
@@ -171,7 +181,9 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const pack = await req.json();
+    const rawBuffer = await req.arrayBuffer();
+    const decodedText = await decodeCnpackFileBytes(rawBuffer);
+    const pack = JSON.parse(decodedText);
     if (!pack || !pack.courseMeta || !pack.courseMeta.code) {
       return NextResponse.json({ error: "Invalid cnpack format: missing courseMeta.code" }, { status: 400 });
     }
