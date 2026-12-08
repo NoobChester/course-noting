@@ -729,7 +729,7 @@ export function LecturesWorkspace() {
 
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 text-sm text-zinc-400">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-12 text-sm text-zinc-400">
         Loading lectures for <span className="font-mono text-zinc-200">{courseId.toUpperCase()}</span>...
       </div>
     );
@@ -767,7 +767,7 @@ export function LecturesWorkspace() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+    <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       {/* Compact Top Lecture Switcher Bar */}
       <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">

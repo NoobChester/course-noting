@@ -25,8 +25,8 @@ export function SmartResumeBanner() {
   const remaining = Math.max(0, total - done);
 
   return (
-    <div className="w-full bg-gradient-to-r from-amber-950/80 via-zinc-900/90 to-amber-950/80 border-b border-amber-500/30 text-amber-100 px-3.5 sm:px-4 py-2.5 shadow-lg backdrop-blur-md z-40 animate-in fade-in slide-in-from-top-2 duration-300">
-      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+    <div className="w-full bg-gradient-to-r from-amber-950/80 via-zinc-900/90 to-amber-950/80 border-b border-amber-500/30 text-amber-100 py-2.5 shadow-lg backdrop-blur-md z-40 animate-in fade-in slide-in-from-top-2 duration-300">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
         <div className="flex items-start sm:items-center gap-2.5">
           <span className="flex items-center justify-center w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 shrink-0 mt-0.5 sm:mt-0">
             <Volume2 className="w-3.5 h-3.5" />
