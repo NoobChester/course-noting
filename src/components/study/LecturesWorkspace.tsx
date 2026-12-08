@@ -48,6 +48,7 @@ import {
 } from "@/lib/lecture-media";
 import { BrowserStoredTranscript, loadBrowserTranscripts } from "@/lib/transcript-store";
 import { MathRenderer } from "./MathRenderer";
+import { LectureAudioBar, AudioSeekCommand, TimelineMarker } from "./LectureAudioBar";
 
 interface ApiTranscriptSummary {
   filename: string;
@@ -173,20 +174,27 @@ export function LecturesWorkspace() {
   }>({ key: "", kind: "clean", filename: "", content: "", error: null });
 
   const [playbackTime, setPlaybackTime] = useState<number>(0);
+  const [audioDuration, setAudioDuration] = useState<number>(0);
+  const [activeMarkerState, setActiveMarkerState] = useState<{ key: string; id: string | null }>({
+    key: "",
+    id: null
+  });
   const [manualCueState, setManualCueState] = useState<{ key: string; index: number }>({
     key: "",
     index: -1
   });
-  const [pendingSeek, setPendingSeek] = useState<{ seconds: number; autoPlay: boolean } | null>(
-    null
-  );
+  const [seekCommand, setSeekCommand] = useState<AudioSeekCommand | null>(null);
   const [scrollRequest, setScrollRequest] = useState<{ index: number; nonce: number }>({
     index: -1,
     nonce: 0
   });
+  const [feedScrollRequest, setFeedScrollRequest] = useState<{ key: string; nonce: number }>({
+    key: "",
+    nonce: 0
+  });
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
+  const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const appliedDeepLinkRef = useRef<string>("");
 
   useEffect(() => {
@@ -474,6 +482,20 @@ export function LecturesWorkspace() {
     container.scrollTo({ top: topTarget, behavior: "smooth" });
   }, [scrollRequest]);
 
+  useEffect(() => {
+    if (!feedScrollRequest.key) return;
+    const container = feedContainerRef.current;
+    if (!container) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(feedScrollRequest.key)
+        : feedScrollRequest.key.replace(/"/g, '\\"');
+    const el = container.querySelector<HTMLElement>(`[data-feed-key="${escaped}"]`);
+    if (!el) return;
+    const topTarget = Math.max(0, el.offsetTop - container.clientHeight * 0.25);
+    container.scrollTo({ top: topTarget, behavior: "smooth" });
+  }, [feedScrollRequest]);
+
   const handleJumpToTimestamp = (seconds: number, autoPlay: boolean) => {
     const targetSec = Math.max(0, Math.floor(seconds));
     const cueIdx = findCueIndexForTime(cues, targetSec);
@@ -484,23 +506,33 @@ export function LecturesWorkspace() {
       triggerScrollToCue(cueIdx);
     }
 
-    const audio = audioRef.current;
-    if (audio && matchedMedia.audio) {
-      if (audio.readyState >= 1) {
-        audio.currentTime = targetSec;
-        setPlaybackTime(targetSec);
-        setPendingSeek(null);
-        if (autoPlay) {
-          audio.play().catch(() => {});
-        }
-      } else {
-        setPlaybackTime(targetSec);
-        setPendingSeek({ seconds: targetSec, autoPlay });
-        if (autoPlay) {
-          audio.play().catch(() => {});
-        }
-      }
+    if (matchedMedia.audio) {
+      setPlaybackTime(targetSec);
+      setSeekCommand((prev) => ({
+        seconds: targetSec,
+        autoPlay,
+        nonce: (prev?.nonce ?? 0) + 1
+      }));
     }
+  };
+
+  const handleTimelineMarkerClick = (marker: TimelineMarker) => {
+    if (!activeLecture) return;
+    const cueIdx = findCueIndexForTime(cues, Math.max(0, Math.floor(marker.seconds)));
+    if (cueIdx >= 0) {
+      setManualCueState({ key: activeLecture.id, index: cueIdx });
+      triggerScrollToCue(cueIdx);
+    }
+    setActiveMarkerState({ key: activeLecture.id, id: marker.id });
+    setRightCollapsed(false);
+    setRightMode("feed");
+    setInsightSearch("");
+    if (marker.kind === "hint" && (feedFilter === "intuition" || feedFilter === "exam_warning")) {
+      setFeedFilter("all");
+    } else if (marker.kind !== "hint" && feedFilter === "hints") {
+      setFeedFilter("all");
+    }
+    setFeedScrollRequest((prev) => ({ key: marker.id, nonce: prev.nonce + 1 }));
   };
 
   // Apply deep-linked ?t=<seconds> once cues / audio are ready
@@ -520,15 +552,13 @@ export function LecturesWorkspace() {
         setManualCueState({ key: lectureKey, index: cueIdx });
         triggerScrollToCue(cueIdx);
       }
-      const audio = audioRef.current;
-      if (audio && matchedMedia.audio) {
-        if (audio.readyState >= 1) {
-          audio.currentTime = targetSec;
-          setPlaybackTime(targetSec);
-        } else {
-          setPlaybackTime(targetSec);
-          setPendingSeek({ seconds: targetSec, autoPlay: false });
-        }
+      if (matchedMedia.audio) {
+        setPlaybackTime(targetSec);
+        setSeekCommand((prev) => ({
+          seconds: targetSec,
+          autoPlay: false,
+          nonce: (prev?.nonce ?? 0) + 1
+        }));
       }
     }, 80);
     return () => window.clearTimeout(timer);
@@ -561,9 +591,11 @@ export function LecturesWorkspace() {
   const handleSelectLecture = (lecId: string) => {
     setManualLectureId(lecId);
     setPlaybackTime(0);
+    setAudioDuration(0);
+    setSeekCommand(null);
+    setActiveMarkerState({ key: lecId, id: null });
     setManualCueState({ key: lecId, index: -1 });
     lastAutoScrolledCueRef.current = -1;
-    setPendingSeek(null);
     router.replace(
       `/lectures?course=${encodeURIComponent(courseId)}&lecture=${encodeURIComponent(lecId)}`
     );
@@ -644,6 +676,52 @@ export function LecturesWorkspace() {
       hints: hints.length
     };
   }, [activeLecture]);
+
+  const timelineMarkers = useMemo<TimelineMarker[]>(() => {
+    if (!activeLecture) return [];
+    const insightMarkers: TimelineMarker[] = (activeLecture.insights || [])
+      .map((ins, idx): TimelineMarker | null => {
+        const secs =
+          typeof ins.seconds === "number" && Number.isFinite(ins.seconds)
+            ? ins.seconds
+            : ins.timestamp
+            ? parseTimestampToSeconds(ins.timestamp)
+            : null;
+        if (secs === null) return null;
+        return {
+          id: ins.id || `ins-${idx}`,
+          title: ins.title,
+          timestamp: ins.timestamp || formatSecondsToTimestamp(secs),
+          seconds: secs,
+          kind: ins.type === "exam_warning" ? "exam_warning" : "intuition",
+          conceptSlug: ins.conceptSlug
+        };
+      })
+      .filter((m): m is TimelineMarker => m !== null);
+
+    const hintMarkers: TimelineMarker[] = (activeLecture.questionHints || [])
+      .map((qh, idx): TimelineMarker | null => {
+        const secs = qh.timestamp ? parseTimestampToSeconds(qh.timestamp) : null;
+        if (secs === null) return null;
+        const qTitle = questionsMap.get(qh.questionId)?.title;
+        return {
+          id: `hint-${qh.questionId}-${idx}`,
+          title: qTitle ? `${qh.questionId} — ${qTitle}` : qh.questionId,
+          timestamp: qh.timestamp || formatSecondsToTimestamp(secs),
+          seconds: secs,
+          kind: "hint"
+        };
+      })
+      .filter((m): m is TimelineMarker => m !== null);
+
+    return [...insightMarkers, ...hintMarkers].sort((a, b) => a.seconds - b.seconds);
+  }, [activeLecture, questionsMap]);
+
+  const fallbackDuration = useMemo(() => {
+    const maxCueSec = cues.reduce((max, c) => (c.seconds !== null && c.seconds > max ? c.seconds : max), 0);
+    const maxMarkerSec = timelineMarkers.reduce((max, m) => (m.seconds > max ? m.seconds : max), 0);
+    return Math.max(maxCueSec + 60, maxMarkerSec + 60, 1);
+  }, [cues, timelineMarkers]);
 
   const hasAudio = Boolean(isLocal && matchedMedia.audio);
   const hasTranscript = Boolean(matchedMedia.transcript || matchedMedia.browserContent);
@@ -892,31 +970,25 @@ export function LecturesWorkspace() {
                 )}
               </div>
 
-              {hasAudio && matchedMedia.audio ? (
-                <audio
-                  ref={audioRef}
-                  key={matchedMedia.audio.audioUrl}
-                  controls
-                  preload="metadata"
-                  src={matchedMedia.audio.audioUrl}
-                  onLoadedMetadata={(e) => {
-                    if (pendingSeek) {
-                      const { seconds, autoPlay } = pendingSeek;
-                      setPendingSeek(null);
-                      e.currentTarget.currentTime = seconds;
-                      setPlaybackTime(seconds);
-                      if (autoPlay) {
-                        e.currentTarget.play().catch(() => {});
-                      }
-                    }
-                  }}
-                  onTimeUpdate={(e) => {
-                    setPlaybackTime(e.currentTarget.currentTime);
-                  }}
-                  className="w-full h-10"
-                />
-              ) : (
-                <div className="h-10 rounded-lg bg-zinc-950/70 border border-zinc-800/80 flex items-center px-3 text-xs text-zinc-500">
+              <LectureAudioBar
+                audioUrl={matchedMedia.audio?.audioUrl ?? null}
+                hasAudio={hasAudio}
+                disabled={leftPanelCompletelyUnavailable || !hasAudio}
+                currentTime={playbackTime}
+                audioDuration={audioDuration}
+                fallbackDuration={fallbackDuration}
+                markers={timelineMarkers}
+                activeMarkerId={
+                  activeMarkerState.key === (activeLecture?.id || "") ? activeMarkerState.id : null
+                }
+                seekCommand={seekCommand}
+                onTimeUpdate={setPlaybackTime}
+                onDurationChange={setAudioDuration}
+                onMarkerClick={handleTimelineMarkerClick}
+              />
+
+              {!hasAudio && (
+                <div className="text-[11px] text-zinc-500 pt-0.5">
                   {hasTranscript
                     ? "Audio unavailable (.m4a omitted) — transcript jump & highlighting remain active."
                     : "Audio playback disabled (place recording in raw_files/audio/)."}
@@ -1135,7 +1207,7 @@ export function LecturesWorkspace() {
               </div>
 
               {/* Scrollable Feed */}
-              <div className="max-h-[600px] overflow-y-auto pr-1 space-y-3">
+              <div ref={feedContainerRef} className="max-h-[600px] overflow-y-auto pr-1 space-y-3 relative">
                 {filteredFeed.length === 0 ? (
                   <div className="p-8 rounded-xl bg-zinc-900/40 border border-zinc-800 text-center text-xs text-zinc-500">
                     No insights or question hints match the current filter.
@@ -1143,6 +1215,9 @@ export function LecturesWorkspace() {
                 ) : (
                   filteredFeed.map((item) => {
                     const canJump = item.seconds !== null && (hasAudio || hasTranscript);
+                    const isSelectedMarker =
+                      activeMarkerState.key === (activeLecture?.id || "") &&
+                      activeMarkerState.id === item.key;
 
                     if (item.kind === "insight" && item.insight) {
                       const ins = item.insight;
@@ -1153,8 +1228,11 @@ export function LecturesWorkspace() {
                       return (
                         <article
                           key={item.key}
-                          className={`p-4 rounded-xl border space-y-2.5 ${
-                            isWarning
+                          data-feed-key={item.key}
+                          className={`p-4 rounded-xl border space-y-2.5 transition ${
+                            isSelectedMarker
+                              ? "ring-2 ring-blue-400/60 border-blue-400/70 bg-blue-950/25"
+                              : isWarning
                               ? "bg-amber-950/20 border-amber-500/35"
                               : "bg-zinc-900/70 border-zinc-800"
                           }`}
@@ -1238,7 +1316,12 @@ export function LecturesWorkspace() {
                       return (
                         <article
                           key={item.key}
-                          className="p-4 rounded-xl bg-emerald-950/15 border border-emerald-500/30 space-y-2.5"
+                          data-feed-key={item.key}
+                          className={`p-4 rounded-xl border space-y-2.5 transition ${
+                            isSelectedMarker
+                              ? "ring-2 ring-emerald-400/60 border-emerald-400/70 bg-emerald-950/30"
+                              : "bg-emerald-950/15 border-emerald-500/30"
+                          }`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="space-y-1 min-w-0 flex-1">
