@@ -44,6 +44,7 @@ import {
   parseTranscriptCues,
   TranscriptCue
 } from "@/lib/lecture-media";
+import { BrowserStoredTranscript, loadBrowserTranscripts } from "@/lib/transcript-store";
 import { MathRenderer } from "./MathRenderer";
 
 interface ApiTranscriptSummary {
@@ -150,6 +151,7 @@ export function LecturesWorkspace() {
   const [questions, setQuestions] = useState<QuestionMeta[]>([]);
   const [cleanTranscripts, setCleanTranscripts] = useState<ApiTranscriptSummary[]>([]);
   const [rawTranscripts, setRawTranscripts] = useState<ApiTranscriptSummary[]>([]);
+  const [browserTranscripts, setBrowserTranscripts] = useState<BrowserStoredTranscript[]>([]);
   const [audioFiles, setAudioFiles] = useState<ApiAudioSummary[]>([]);
 
   const [manualLectureId, setManualLectureId] = useState<string>("");
@@ -216,7 +218,7 @@ export function LecturesWorkspace() {
     let cancelled = false;
 
     async function loadWorkspace() {
-      const [bundle, localLecRes, rawRes] = await Promise.all([
+      const [bundle, localLecRes, rawRes, cachedTranscripts] = await Promise.all([
         fetchStudyCourseBundle(courseId, isLocal),
         isLocal
           ? fetch(`/api/lectures?course=${encodeURIComponent(courseId)}`, { cache: "no-store" })
@@ -235,7 +237,8 @@ export function LecturesWorkspace() {
                   : null
               )
               .catch(() => null)
-          : Promise.resolve(null)
+          : Promise.resolve(null),
+        loadBrowserTranscripts(courseId)
       ]);
 
       let lectureList = localLecRes?.lectures || [];
@@ -256,6 +259,7 @@ export function LecturesWorkspace() {
       setLectures(sortedLectures);
       setCleanTranscripts(rawRes?.cleanTranscripts || []);
       setRawTranscripts(rawRes?.transcripts || []);
+      setBrowserTranscripts(cachedTranscripts);
       setAudioFiles(rawRes?.audioFiles || []);
       setLoadedKey(loadKey);
     }
@@ -300,13 +304,15 @@ export function LecturesWorkspace() {
     return lectures.findIndex((l) => l.id === activeLecture.id);
   }, [lectures, activeLecture]);
 
-  // Match audio & transcript for the currently selected lecture
+  // Match local or browser-imported audio & transcript for the currently selected lecture
   const matchedMedia = useMemo(() => {
-    if (!activeLecture || !isLocal) {
+    if (!activeLecture) {
       return {
         audio: null as ApiAudioSummary | null,
         transcript: null as ApiTranscriptSummary | null,
-        transcriptKind: "clean" as "clean" | "raw"
+        browserContent: "",
+        transcriptKind: "clean" as "clean" | "raw",
+        sourceLocation: "none" as "local" | "browser" | "none"
       };
     }
 
@@ -332,19 +338,50 @@ export function LecturesWorkspace() {
       return null;
     };
 
-    const cleanHit = findMatch(cleanTranscripts, transcriptNames);
-    const rawHit = cleanHit ? null : findMatch(rawTranscripts, transcriptNames);
-    const audioHit = findMatch(audioFiles, audioNames);
+    const cleanDiskHit = isLocal ? findMatch(cleanTranscripts, transcriptNames) : null;
+    const rawDiskHit = isLocal && !cleanDiskHit ? findMatch(rawTranscripts, transcriptNames) : null;
+    const audioHit = isLocal ? findMatch(audioFiles, audioNames) : null;
+
+    if (cleanDiskHit || rawDiskHit) {
+      return {
+        audio: audioHit,
+        transcript: cleanDiskHit || rawDiskHit,
+        browserContent: "",
+        transcriptKind: (cleanDiskHit ? "clean" : "raw") as "clean" | "raw",
+        sourceLocation: "local" as const
+      };
+    }
+
+    // Fallback to IndexedDB browser-cached transcripts (from Static/Browser .cnpack import)
+    const browserCleanList = browserTranscripts.filter((t) => t.sourceKind === "clean");
+    const browserRawList = browserTranscripts.filter((t) => t.sourceKind === "raw");
+    const browserCleanHit = findMatch(browserCleanList, transcriptNames);
+    const browserRawHit = browserCleanHit ? null : findMatch(browserRawList, transcriptNames);
+    const browserHit = browserCleanHit || browserRawHit;
+
+    if (browserHit) {
+      return {
+        audio: audioHit,
+        transcript: null as ApiTranscriptSummary | null,
+        browserContent: browserHit.content,
+        transcriptKind: browserHit.sourceKind,
+        sourceLocation: "browser" as const
+      };
+    }
 
     return {
       audio: audioHit,
-      transcript: cleanHit || rawHit,
-      transcriptKind: (cleanHit ? "clean" : "raw") as "clean" | "raw"
+      transcript: null as ApiTranscriptSummary | null,
+      browserContent: "",
+      transcriptKind: "clean" as "clean" | "raw",
+      sourceLocation: "none" as const
     };
-  }, [activeLecture, isLocal, cleanTranscripts, rawTranscripts, audioFiles]);
+  }, [activeLecture, isLocal, cleanTranscripts, rawTranscripts, browserTranscripts, audioFiles]);
 
   const activeTranscriptReqKey = useMemo(() => {
-    if (!matchedMedia.transcript || !activeLecture) return "";
+    if (matchedMedia.sourceLocation !== "local" || !matchedMedia.transcript || !activeLecture) {
+      return "";
+    }
     return `${courseId}:${activeLecture.id}:${matchedMedia.transcriptKind}:${matchedMedia.transcript.filename}`;
   }, [courseId, activeLecture, matchedMedia]);
 
@@ -403,10 +440,13 @@ export function LecturesWorkspace() {
     Boolean(activeTranscriptReqKey) && transcriptPayload.key !== activeTranscriptReqKey;
 
   const cues = useMemo<TranscriptCue[]>(() => {
+    if (matchedMedia.sourceLocation === "browser" && matchedMedia.browserContent) {
+      return parseTranscriptCues(matchedMedia.browserContent);
+    }
     if (!activeTranscriptReqKey || transcriptPayload.key !== activeTranscriptReqKey) return [];
     if (transcriptPayload.error || !transcriptPayload.content) return [];
     return parseTranscriptCues(transcriptPayload.content);
-  }, [activeTranscriptReqKey, transcriptPayload]);
+  }, [matchedMedia.sourceLocation, matchedMedia.browserContent, activeTranscriptReqKey, transcriptPayload]);
 
   const filteredCues = useMemo(() => {
     const q = transcriptSearch.trim().toLowerCase();
@@ -602,8 +642,9 @@ export function LecturesWorkspace() {
     };
   }, [activeLecture]);
 
-  const leftPanelCompletelyUnavailable =
-    isStatic || !isLocal || (!matchedMedia.audio && !matchedMedia.transcript);
+  const hasAudio = Boolean(isLocal && matchedMedia.audio);
+  const hasTranscript = Boolean(matchedMedia.transcript || matchedMedia.browserContent);
+  const leftPanelCompletelyUnavailable = !hasAudio && !hasTranscript;
 
   if (loading) {
     return (
@@ -737,9 +778,9 @@ export function LecturesWorkspace() {
             {leftPanelCompletelyUnavailable ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-[10px] font-semibold text-zinc-400">
                 <Lock className="w-2.5 h-2.5" />
-                <span>Local Files Unavailable</span>
+                <span>Media Unavailable</span>
               </span>
-            ) : matchedMedia.transcript ? (
+            ) : hasTranscript ? (
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
                   matchedMedia.transcriptKind === "clean"
@@ -752,6 +793,7 @@ export function LecturesWorkspace() {
                   {matchedMedia.transcriptKind === "clean"
                     ? "Cleaned Transcript"
                     : "Raw Transcript Fallback"}
+                  {matchedMedia.sourceLocation === "browser" ? " (.cnpack)" : ""}
                 </span>
               </span>
             ) : (
@@ -761,17 +803,17 @@ export function LecturesWorkspace() {
             )}
           </div>
 
-          {/* Grey-out overlay when exported/static or both media files missing */}
+          {/* Grey-out overlay only when BOTH audio and transcript are missing */}
           {leftPanelCompletelyUnavailable && (
             <div className="p-4 m-4 mb-0 rounded-xl bg-zinc-900/95 border border-zinc-700/80 flex items-start gap-3 z-10 relative">
               <Lock className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
               <div className="space-y-1 text-xs">
                 <div className="font-semibold text-zinc-200">
-                  Local Audio &amp; Cleaned Transcript Unavailable
+                  Local Audio &amp; Transcript Unavailable
                 </div>
                 <p className="text-zinc-400 leading-relaxed">
                   {isStatic || !isLocal
-                    ? "Static GitHub Pages and exported .cnpack bundles do not include large .m4a recordings or raw_files/ transcripts. Open this course in Local Studio with courses/<CODE>/raw_files/ to play and sync audio."
+                    ? "No cached transcript was included in this .cnpack import (and .m4a audio is never bundled). Re-export with \"Include transcripts\" enabled or open in Local Studio with courses/<CODE>/raw_files/."
                     : "No matching audio (.m4a) or transcript was found under raw_files/ for this lecture on disk."}
                 </p>
               </div>
@@ -788,7 +830,7 @@ export function LecturesWorkspace() {
             {/* Audio Player Box */}
             <div
               className={`p-3.5 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2 ${
-                !matchedMedia.audio && !leftPanelCompletelyUnavailable ? "opacity-55" : ""
+                !hasAudio && !leftPanelCompletelyUnavailable ? "opacity-55 grayscale" : ""
               }`}
             >
               <div className="flex items-center justify-between text-xs gap-2">
@@ -796,16 +838,18 @@ export function LecturesWorkspace() {
                   <Headphones className="w-3.5 h-3.5" />
                   <span>Lecture Audio</span>
                 </span>
-                {matchedMedia.audio ? (
+                {hasAudio && matchedMedia.audio ? (
                   <span className="text-[11px] font-mono text-zinc-400 truncate">
                     {matchedMedia.audio.filename} ({formatBytes(matchedMedia.audio.size)})
                   </span>
                 ) : (
-                  <span className="text-[11px] text-zinc-500">No local .m4a audio</span>
+                  <span className="text-[11px] text-zinc-500">
+                    {isStatic || !isLocal ? "Not bundled in .cnpack" : "No local .m4a audio"}
+                  </span>
                 )}
               </div>
 
-              {matchedMedia.audio ? (
+              {hasAudio && matchedMedia.audio ? (
                 <audio
                   ref={audioRef}
                   key={matchedMedia.audio.audioUrl}
@@ -830,7 +874,9 @@ export function LecturesWorkspace() {
                 />
               ) : (
                 <div className="h-10 rounded-lg bg-zinc-950/70 border border-zinc-800/80 flex items-center px-3 text-xs text-zinc-500">
-                  Audio playback disabled (place recording in raw_files/audio/).
+                  {hasTranscript
+                    ? "Audio unavailable (.m4a omitted) — transcript jump & highlighting remain active."
+                    : "Audio playback disabled (place recording in raw_files/audio/)."}
                 </div>
               )}
             </div>
@@ -838,7 +884,7 @@ export function LecturesWorkspace() {
             {/* Cleaned Transcript Viewer */}
             <div
               className={`space-y-2.5 ${
-                !matchedMedia.transcript && !leftPanelCompletelyUnavailable ? "opacity-55" : ""
+                !hasTranscript && !leftPanelCompletelyUnavailable ? "opacity-55" : ""
               }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -846,7 +892,7 @@ export function LecturesWorkspace() {
                   <FileText className="w-3.5 h-3.5 text-emerald-400" />
                   <span>
                     Transcript{" "}
-                    {matchedMedia.transcript
+                    {hasTranscript
                       ? `(${cues.length} blocks)`
                       : ""}
                   </span>
@@ -903,9 +949,9 @@ export function LecturesWorkspace() {
                   </div>
                 ) : filteredCues.length === 0 ? (
                   <div className="text-xs text-zinc-500 py-8 text-center">
-                    {matchedMedia.transcript
+                    {hasTranscript
                       ? "No transcript blocks match your filter."
-                      : "No local cleaned or raw transcript available for this lecture."}
+                      : "No local or cached cleaned/raw transcript available for this lecture."}
                   </div>
                 ) : (
                   filteredCues.map((cue) => {
@@ -1039,9 +1085,7 @@ export function LecturesWorkspace() {
                   </div>
                 ) : (
                   filteredFeed.map((item) => {
-                    const canJump =
-                      item.seconds !== null &&
-                      (!leftPanelCompletelyUnavailable || Boolean(matchedMedia.audio || matchedMedia.transcript));
+                    const canJump = item.seconds !== null && (hasAudio || hasTranscript);
 
                     if (item.kind === "insight" && item.insight) {
                       const ins = item.insight;

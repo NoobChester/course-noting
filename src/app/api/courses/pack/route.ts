@@ -12,6 +12,8 @@ import {
 } from "@/lib/file-service";
 import { sanitizeCourseId } from "@/lib/backup-format";
 import { decodeCnpackFileBytes, encodeCnpackZip } from "@/lib/cnpack";
+import { extractMediaId } from "@/lib/lecture-media";
+import { TranscriptAvailabilityStats } from "@/lib/transcript-store";
 import {
   CourseBasePack,
   CourseLecturePack,
@@ -23,6 +25,86 @@ import {
 const REPO_ROOT = process.cwd();
 const ALLOWED_TEXT_EXTS = new Set([".md", ".json", ".tex", ".sty", ".ps1", ".txt"]);
 const SKIP_DIRS = new Set(["raw_files", "node_modules", ".git", "uploads", "audio", "slides"]);
+const CLEAN_TRANSCRIPT_EXTS = new Set([".md", ".txt"]);
+const RAW_TRANSCRIPT_EXTS = new Set([".txt", ".vtt", ".srt"]);
+const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+
+interface DiscoveredTranscriptFile {
+  relPath: string;
+  fullPath: string;
+  sourceKind: "clean" | "raw";
+  size: number;
+}
+
+async function scanTranscriptFolder(
+  dirPath: string,
+  relPrefix: string,
+  allowedExts: Set<string>,
+  sourceKind: "clean" | "raw"
+): Promise<Array<DiscoveredTranscriptFile & { mediaId: string }>> {
+  const results: Array<DiscoveredTranscriptFile & { mediaId: string }> = [];
+  try {
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!allowedExts.has(ext)) continue;
+      const fullPath = path.join(/*turbopackIgnore: true*/ dirPath, entry.name);
+      try {
+        const stat = await fs.stat(/*turbopackIgnore: true*/ fullPath);
+        if (stat.size > MAX_TEXT_FILE_BYTES) continue;
+        results.push({
+          relPath: `${relPrefix}/${entry.name}`,
+          fullPath,
+          sourceKind,
+          size: stat.size,
+          mediaId: extractMediaId(entry.name).toLowerCase()
+        });
+      } catch {
+        // Skip unreadable file
+      }
+    }
+  } catch {
+    // Directory does not exist
+  }
+  return results;
+}
+
+async function collectCourseTranscripts(courseDir: string): Promise<{
+  entries: DiscoveredTranscriptFile[];
+  stats: TranscriptAvailabilityStats;
+}> {
+  const cleanDir = path.join(/*turbopackIgnore: true*/ courseDir, "raw_files", "transcripts_clean");
+  const rawDir = path.join(/*turbopackIgnore: true*/ courseDir, "raw_files", "transcripts");
+
+  const [cleanItems, rawItems] = await Promise.all([
+    scanTranscriptFolder(cleanDir, "raw_files/transcripts_clean", CLEAN_TRANSCRIPT_EXTS, "clean"),
+    scanTranscriptFolder(rawDir, "raw_files/transcripts", RAW_TRANSCRIPT_EXTS, "raw")
+  ]);
+
+  const cleanMediaIds = new Set(cleanItems.map((c) => c.mediaId));
+  const fallbackRawItems = rawItems.filter((r) => !cleanMediaIds.has(r.mediaId));
+
+  const combined: DiscoveredTranscriptFile[] = [...cleanItems, ...fallbackRawItems].sort((a, b) =>
+    a.relPath.localeCompare(b.relPath)
+  );
+  const totalBytes = combined.reduce((sum, item) => sum + item.size, 0);
+  const cleanCount = cleanItems.length;
+  const rawFallbackCount = fallbackRawItems.length;
+  const sourceKind: TranscriptAvailabilityStats["sourceKind"] =
+    cleanCount > 0 && rawFallbackCount > 0
+      ? "mixed"
+      : cleanCount > 0
+      ? "clean"
+      : rawFallbackCount > 0
+      ? "raw"
+      : "none";
+
+  return {
+    entries: combined,
+    stats: { cleanCount, rawFallbackCount, totalBytes, sourceKind }
+  };
+}
 
 function safeTargetPath(baseDir: string, relPath: string): string | null {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -38,8 +120,9 @@ function safeTargetPath(baseDir: string, relPath: string): string | null {
 }
 
 async function collectWorkspaceTextFiles(
-  courseDir: string
-): Promise<Record<string, string>> {
+  courseDir: string,
+  options?: { includeCleanTranscripts?: boolean }
+): Promise<{ files: Record<string, string>; transcriptStats: TranscriptAvailabilityStats }> {
   const files: Record<string, string> = {};
 
   async function walk(currentDir: string, relPrefix: string) {
@@ -83,7 +166,7 @@ async function collectWorkspaceTextFiles(
         // Skip bulky scraped/extra caches if huge (> 2 MB)
         try {
           const stat = await fs.stat(fullPath);
-          if (stat.size > 2 * 1024 * 1024) continue;
+          if (stat.size > MAX_TEXT_FILE_BYTES) continue;
           files[rel] = await fs.readFile(fullPath, "utf-8");
         } catch {
           // Skip unreadable file
@@ -93,7 +176,19 @@ async function collectWorkspaceTextFiles(
   }
 
   await walk(courseDir, "");
-  return files;
+
+  const { entries: transcriptEntries, stats: transcriptStats } = await collectCourseTranscripts(courseDir);
+  if (options?.includeCleanTranscripts) {
+    for (const item of transcriptEntries) {
+      try {
+        files[item.relPath] = await fs.readFile(item.fullPath, "utf-8");
+      } catch {
+        // Skip unreadable transcript
+      }
+    }
+  }
+
+  return { files, transcriptStats };
 }
 
 export async function GET(req: Request) {
@@ -101,6 +196,8 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const courseId = searchParams.get("course") || "sample1001";
     const webOnly = searchParams.get("webOnly") === "1" || searchParams.get("webOnly") === "true";
+    const includeParam = searchParams.get("includeCleanTranscripts");
+    const includeCleanTranscripts = includeParam !== "0" && includeParam !== "false";
     const cleanId = sanitizeCourseId(courseId) || "sample1001";
 
     const [courseMetaDisk, concepts, questions, lectures, wsDir] = await Promise.all([
@@ -143,9 +240,11 @@ export async function GET(req: Request) {
     };
 
     if (webOnly) {
+      const { stats: transcriptStats } = await collectCourseTranscripts(wsDir);
       return NextResponse.json({
         success: true,
         courseMeta,
+        transcriptStats,
         webPacks: {
           base: basePack,
           lectures: lecturesPack
@@ -153,7 +252,9 @@ export async function GET(req: Request) {
       });
     }
 
-    const workspaceFiles = await collectWorkspaceTextFiles(wsDir);
+    const { files: workspaceFiles } = await collectWorkspaceTextFiles(wsDir, {
+      includeCleanTranscripts
+    });
 
     const cnpack = {
       formatVersion: "2.1.0",
@@ -200,6 +301,8 @@ export async function POST(req: Request) {
     await fs.mkdir(path.join(/*turbopackIgnore: true*/ targetDir, "lectures"), { recursive: true });
 
     let workspaceFilesWritten = 0;
+    let cleanTranscriptsWritten = 0;
+    let rawTranscriptsWritten = 0;
 
     // 1. Unpack v2.1 workspaceFiles directly under courses/<CODE>/
     if (pack.workspaceFiles && typeof pack.workspaceFiles === "object") {
@@ -210,6 +313,12 @@ export async function POST(req: Request) {
         await fs.mkdir(path.dirname(fullDest), { recursive: true });
         await fs.writeFile(fullDest, content, "utf-8");
         workspaceFilesWritten++;
+        const normRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+        if (normRel.startsWith("raw_files/transcripts_clean/")) {
+          cleanTranscriptsWritten++;
+        } else if (normRel.startsWith("raw_files/transcripts/")) {
+          rawTranscriptsWritten++;
+        }
       }
     }
 
@@ -325,6 +434,8 @@ export async function POST(req: Request) {
       questionsImported: basePack?.questions?.length || 0,
       conceptsImported: basePack?.concepts?.length || 0,
       workspaceFilesWritten,
+      cleanTranscriptsWritten,
+      rawTranscriptsWritten,
       latexFilesWritten: workspaceFilesWritten
     });
   } catch (err: unknown) {

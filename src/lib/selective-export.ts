@@ -36,6 +36,7 @@ import {
   saveStaticUserState
 } from "./study-storage";
 import { getCustomCourseList, importCustomPack, setActiveCourseId } from "./pack-loader";
+import { parseWorkspaceTranscripts, saveBrowserTranscripts } from "./transcript-store";
 
 export const PRESET_CLASSMATE = "classmate";
 export const PRESET_BLANK = "blank";
@@ -395,6 +396,7 @@ export function analyzeImportPack(rawInput: string): ImportAnalysisResult | null
           insightCount += l.insights?.length || 0;
         });
       }
+      const { stats: trStats } = parseWorkspaceTranscripts(workspaceFiles);
 
       return {
         kind: "cnpack",
@@ -408,6 +410,8 @@ export function analyzeImportPack(rawInput: string): ImportAnalysisResult | null
         insightCount,
         writtenSolutionCount: 0,
         workspaceFileCount: Object.keys(workspaceFiles).length,
+        cleanTranscriptCount: trStats.cleanCount,
+        rawTranscriptCount: trStats.rawFallbackCount,
         hasCanvasDrawings: false,
         hasPrivateMetrics: false,
         exportedAt: typeof data.exportedAt === "string" ? data.exportedAt : undefined,
@@ -701,6 +705,7 @@ export async function applyImportPack(
       const pack = analysis.payload as {
         courseMeta: CourseMeta;
         webPacks?: { base?: CourseBasePack | null; lectures?: CourseLecturePack | null };
+        workspaceFiles?: Record<string, string>;
       };
       const courseId = sanitizeCourseId(pack.courseMeta.id || pack.courseMeta.code);
 
@@ -715,9 +720,17 @@ export async function applyImportPack(
           throw new Error(result.error || "Failed to unpack .cnpack archive on disk.");
         }
         setActiveCourseId(result.courseId || courseId);
+        const cleanCnt = Number(result.cleanTranscriptsWritten || 0);
+        const rawCnt = Number(result.rawTranscriptsWritten || 0);
+        const trNote =
+          cleanCnt > 0 || rawCnt > 0
+            ? `, ${cleanCnt > 0 ? `${cleanCnt} cleaned` : ""}${
+                cleanCnt > 0 && rawCnt > 0 ? " + " : ""
+              }${rawCnt > 0 ? `${rawCnt} raw fallback` : ""} transcript(s)`
+            : "";
         return {
           success: true,
-          message: `Unpacked ${result.code} (${result.questionsImported} questions, ${result.workspaceFilesWritten ?? result.latexFilesWritten ?? 0} workspace files).`,
+          message: `Unpacked ${result.code} (${result.questionsImported} questions, ${result.workspaceFilesWritten ?? result.latexFilesWritten ?? 0} workspace files${trNote}).`,
           courseId: result.courseId || courseId
         };
       }
@@ -735,11 +748,23 @@ export async function applyImportPack(
           JSON.stringify(pack.webPacks.lectures)
         );
       }
+      const { transcripts: parsedTranscripts, stats: trStats } = parseWorkspaceTranscripts(
+        pack.workspaceFiles
+      );
+      if (parsedTranscripts.length > 0) {
+        await saveBrowserTranscripts(courseId, parsedTranscripts);
+      }
       registerCustomCourseInStorage(pack.courseMeta);
       setActiveCourseId(courseId);
+      const trNote =
+        trStats.cleanCount > 0 || trStats.rawFallbackCount > 0
+          ? `, ${trStats.cleanCount > 0 ? `${trStats.cleanCount} cleaned` : ""}${
+              trStats.cleanCount > 0 && trStats.rawFallbackCount > 0 ? " + " : ""
+            }${trStats.rawFallbackCount > 0 ? `${trStats.rawFallbackCount} raw fallback` : ""} transcript(s)`
+          : "";
       return {
         success: true,
-        message: `Loaded ${pack.courseMeta.code} into browser storage (${pack.webPacks?.base?.questions?.length || 0} questions).`,
+        message: `Loaded ${pack.courseMeta.code} into browser storage (${pack.webPacks?.base?.questions?.length || 0} questions${trNote}).`,
         courseId
       };
     }

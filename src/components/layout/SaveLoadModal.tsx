@@ -55,6 +55,13 @@ import {
   resetStaticUserStates
 } from "@/lib/study-storage";
 import {
+  BrowserStoredTranscript,
+  clearBrowserTranscripts,
+  computeBrowserTranscriptStats,
+  loadBrowserTranscripts,
+  TranscriptAvailabilityStats
+} from "@/lib/transcript-store";
+import {
   analyzeImportPack,
   applyImportPack,
   buildSelectiveExport,
@@ -146,6 +153,16 @@ export function SaveLoadModal({
   const [resetScope, setResetScope] = useState<"active" | "all">("active");
   const [confirmingReset, setConfirmingReset] = useState(false);
 
+  // .cnpack Transcript Inclusion State (defaults ON, falls back clean -> raw)
+  const [includeCleanTranscripts, setIncludeCleanTranscripts] = useState<boolean>(true);
+  const [transcriptStats, setTranscriptStats] = useState<TranscriptAvailabilityStats>({
+    cleanCount: 0,
+    rawFallbackCount: 0,
+    totalBytes: 0,
+    sourceKind: "none"
+  });
+  const [browserTranscripts, setBrowserTranscripts] = useState<BrowserStoredTranscript[]>([]);
+
   // Load course packs, user overlay, and full backup data
   useEffect(() => {
     if (isChecking) return;
@@ -193,6 +210,7 @@ export function SaveLoadModal({
 
           if (packRes.ok) {
             const packJson = (await packRes.json()) as {
+              transcriptStats?: TranscriptAvailabilityStats;
               webPacks?: {
                 base?: CourseBasePack | null;
                 lectures?: CourseLecturePack | null;
@@ -202,6 +220,9 @@ export function SaveLoadModal({
             const lectures = packJson.webPacks?.lectures || null;
             setBasePack(base);
             setLecturePack(lectures);
+            if (packJson.transcriptStats) {
+              setTranscriptStats(packJson.transcriptStats);
+            }
             if (base) {
               setMergedData(mergePacks(base, lectures, layer2Active));
             }
@@ -214,9 +235,10 @@ export function SaveLoadModal({
 
       const payload = exportStaticBackupPayload(cleanCourseId);
       const overlay = getStaticUserState(cleanCourseId);
-      const [base, lectures] = await Promise.all([
+      const [base, lectures, cachedTranscripts] = await Promise.all([
         fetchBasePack(cleanCourseId),
-        fetchLecturePack(cleanCourseId)
+        fetchLecturePack(cleanCourseId),
+        loadBrowserTranscripts(cleanCourseId)
       ]);
 
       if (cancelled) return;
@@ -226,6 +248,8 @@ export function SaveLoadModal({
       setUserOverlay(overlay);
       setBasePack(base);
       setLecturePack(lectures);
+      setBrowserTranscripts(cachedTranscripts);
+      setTranscriptStats(computeBrowserTranscriptStats(cachedTranscripts));
       if (base) {
         setMergedData(mergePacks(base, lectures, layer2Active));
       }
@@ -455,6 +479,12 @@ export function SaveLoadModal({
   const handleExportStaticCnpack = async () => {
     if (!basePack) return;
     const cleanCode = courseCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const workspaceFiles: Record<string, string> = {};
+    if (includeCleanTranscripts && browserTranscripts.length > 0) {
+      for (const tr of browserTranscripts) {
+        workspaceFiles[tr.relPath] = tr.rawContent;
+      }
+    }
     const cnpack = {
       formatVersion: "2.1.0",
       exportedAt: new Date().toISOString(),
@@ -463,7 +493,7 @@ export function SaveLoadModal({
         base: basePack,
         lectures: lecturePack
       },
-      workspaceFiles: {}
+      workspaceFiles
     };
     const zipBuffer = await encodeCnpackZip(cnpack);
     downloadBlob(zipBuffer, `${cleanCode}_coursebook.cnpack`, "application/zip");
@@ -515,6 +545,7 @@ export function SaveLoadModal({
       }
 
       resetStaticUserStates(targetCourse);
+      await clearBrowserTranscripts(targetCourse);
       setConfirmingReset(false);
       setRefreshTick((t) => t + 1);
       notifyWorkspacesChanged();
@@ -669,21 +700,63 @@ export function SaveLoadModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 flex flex-col justify-between">
-                  <div className="space-y-1.5">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Download className="w-4 h-4 text-indigo-400" />
-                      <span>Export {courseCode} Pack</span>
-                    </h3>
-                    <p className="text-xs text-zinc-400 leading-relaxed">
-                      {isLocal
-                        ? "Download a compressed .cnpack containing live course packs plus dossiers, exam guides, and LaTeX workspace files."
-                        : "Download a compressed .cnpack containing the web question, concept, and lecture packs for this course."}
-                    </p>
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                        <Download className="w-4 h-4 text-indigo-400" />
+                        <span>Export {courseCode} Pack</span>
+                      </h3>
+                      <p className="text-xs text-zinc-400 leading-relaxed">
+                        {isLocal
+                          ? "Download a compressed .cnpack containing live course packs plus dossiers, exam guides, and LaTeX workspace files."
+                          : "Download a compressed .cnpack containing the web question, concept, and lecture packs for this course."}
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-1.5 text-[11px]">
+                      <label className="flex items-center gap-2 cursor-pointer text-zinc-200 select-none font-medium">
+                        <input
+                          type="checkbox"
+                          checked={includeCleanTranscripts}
+                          onChange={(e) => setIncludeCleanTranscripts(e.target.checked)}
+                          className="rounded bg-zinc-800 text-indigo-600 border-zinc-700"
+                        />
+                        <span>Include transcripts (excludes large .m4a audio)</span>
+                      </label>
+                      <div className="pl-6">
+                        {transcriptStats.sourceKind === "clean" ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300">
+                            <span>
+                              Cleaned transcripts ({transcriptStats.cleanCount} files, ~
+                              {(transcriptStats.totalBytes / (1024 * 1024)).toFixed(2)} MB raw)
+                            </span>
+                          </span>
+                        ) : transcriptStats.sourceKind === "raw" ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+                            <span>
+                              Raw transcript fallback ({transcriptStats.rawFallbackCount} files — no cleaned transcripts found)
+                            </span>
+                          </span>
+                        ) : transcriptStats.sourceKind === "mixed" ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+                            <span>
+                              {transcriptStats.cleanCount} cleaned + {transcriptStats.rawFallbackCount} raw fallback
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-zinc-500">
+                            No local or cached transcripts found for this course.
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
                   {isLocal ? (
                     <a
-                      href={`/api/courses/pack?course=${encodeURIComponent(cleanCourseId)}`}
+                      href={`/api/courses/pack?course=${encodeURIComponent(cleanCourseId)}&includeCleanTranscripts=${
+                        includeCleanTranscripts ? "1" : "0"
+                      }`}
                       download={`${courseCode.toUpperCase().replace(/[^A-Z0-9]/g, "")}_coursebook.cnpack`}
                       className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-indigo-600/25 text-center"
                     >
@@ -840,9 +913,33 @@ export function SaveLoadModal({
                         </div>
                       </div>
                       <div className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-800">
-                        <div className="text-zinc-500">Solutions</div>
-                        <div className="font-bold text-amber-300">
-                          {importSummary.writtenSolutionCount}
+                        <div className="text-zinc-500">
+                          {importSummary.kind === "cnpack" ? "Transcripts" : "Solutions"}
+                        </div>
+                        <div className="font-bold text-zinc-200">
+                          {importSummary.kind === "cnpack" ? (
+                            (importSummary.cleanTranscriptCount ?? 0) > 0 &&
+                            (importSummary.rawTranscriptCount ?? 0) > 0 ? (
+                              <span className="text-amber-300">
+                                {importSummary.cleanTranscriptCount} clean +{" "}
+                                {importSummary.rawTranscriptCount} raw
+                              </span>
+                            ) : (importSummary.cleanTranscriptCount ?? 0) > 0 ? (
+                              <span className="text-emerald-300">
+                                {importSummary.cleanTranscriptCount} cleaned
+                              </span>
+                            ) : (importSummary.rawTranscriptCount ?? 0) > 0 ? (
+                              <span className="text-amber-300">
+                                {importSummary.rawTranscriptCount} raw fallback
+                              </span>
+                            ) : (
+                              <span className="text-zinc-500">None</span>
+                            )
+                          ) : (
+                            <span className="text-amber-300">
+                              {importSummary.writtenSolutionCount}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>

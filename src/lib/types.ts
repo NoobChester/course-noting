@@ -329,6 +329,8 @@ export interface ExportedPackSummary {
   masteredCount?: number;
   starredCount?: number;
   workspaceFileCount?: number;
+  cleanTranscriptCount?: number;
+  rawTranscriptCount?: number;
   hasCanvasDrawings: boolean;
   hasPrivateMetrics: boolean;
   exportedAt?: string;
