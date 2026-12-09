@@ -46,5 +46,5 @@ courses/<CODE>/
 ## Typical Workflow for a Course
 
 1. **Ingest & Harvest (Layer A):** Drop raw slides, transcripts, notes, and past papers into `courses/<CODE>/raw_files/<subfolder>/`, run `course-transcript-harvester` Stage 0A–0C, lock `dossiers/lecture_order.json`, generate `<46 KB` Stage 0D packets, run 2-turn Pass 1 waves + `hydrate_dossiers.py`, and compile `dossiers/index/` deterministically with `compile_pass2.py`.
-2. **Build the Web Hub (Layer B1):** Use `course-study-hub` to author granular `concepts/*.md`, tag and solve `questions/*.md` in exam-weighted waves, distill `dossiers/` into Layer 2 `lectures/L<NN>_<unit>.md`, and run `npm run bundle` + `npm run build`.
+2. **Build the Web Hub (Layer B1):** Use `course-study-hub` to author granular `concepts/*.md`, extract diagrams & ingest/tag/renumber `questions/*.md` (`scripts/maintain_questions.py`), deterministically distill `dossiers/denoised/` into Layer 2 `lectures/L<NN>_<unit>.md` (`scripts/distill_lectures_layer2.py`, 0 LLM tokens), and run the combined parity/KaTeX/bundle/build gate (`scripts/validate_study_hub.py`).
 3. **Generate Study Deliverables (Layers B2 & B3, Optional):** Run `course-exam-guide` for an exam-hall cheat sheet + proof drill pack, and/or `course-textbook-hub` for a compiled LaTeX textbook—both reading from Layer A's verified `dossiers/` without modifying raw inputs.

@@ -65,42 +65,59 @@ Every file is read by **both** Python (`scripts/bundle_packs.py`'s minimal `pars
 
 ---
 
-## 3. Concept Expansion, Re-Tagging & Solution Waves
+## 3. Deterministic Scripts vs. LLM Authoring (`scripts/`)
+
+Never spend LLM tokens on mechanical extraction, renumbering, bulk re-tagging, validation, or Layer 2 overlay distillation when Layer A dossiers already exist:
+
+| Task | Tool / Actor | Cost |
+|---|---|---|
+| Extract PDF diagrams (`public/courses/<code>/diagrams/`) | `scripts/maintain_questions.py --extract-diagrams` | **0 LLM tokens** |
+| Assign unique sequential question `number` (`1..N`) | `scripts/maintain_questions.py --renumber` | **0 LLM tokens** |
+| Bulk semantic re-tagging & companion JSON sync | `scripts/maintain_questions.py --retag-map <json>` | **0 LLM tokens** |
+| Distill `lectures/L*.md` from `dossiers/denoised/` | `scripts/distill_lectures_layer2.py` | **0 LLM tokens** |
+| Parity, DAG, coverage & KaTeX verification gate | `scripts/validate_study_hub.py` | **0 LLM tokens** |
+| Synthesize 12–20 granular `concepts/*.md` guides | Parallel LLM subagent batches | Editorial synthesis |
+| OCR/restore math formulas from PDF sheets & past papers | Visual PDF read + subagents (prompt/hints only when deferred) | Visual/math OCR |
+
+### Concept Expansion, Re-Tagging & Solution Waves
 
 1. **Granular Concept Expansion (Avoid Coarse 4–5 Concept Buckets):**
-   - Decompose a full semester course into **12–20 crisp concept guides** (~1–2 per chapter/module) so prerequisite graphs and exam heat maps stay high-signal.
-   - Author in parallel subagent batches (3–5 concepts per batch) using the course's verified notes/textbook/dossiers.
-   - Verify an **acyclic `prerequisites` DAG** (Kahn topological sort) and **0 KaTeX parse errors** (`katex.renderToString`) before touching questions.
-2. **Deterministic Semantic Re-Tagging:**
-   - Re-tag every `questions/*.md` file and companion JSON dataset onto the new concept slugs via a deterministic chapter/keyword mapping script (zero LLM tokens for bulk re-tagging).
-   - Verify **100% concept coverage** (every concept linked to >= 1 question where applicable), **0 orphaned/legacy slugs**, and **100% slug parity** between `questions/*.md` and `textbook_exercises.json` / `extra_questions.json`.
+   - Decompose a full semester course into **12–20 crisp concept guides** (~1–2 per chapter/module; exact match to Layer A canonical taxonomy if `dossiers/` exist) so prerequisite graphs and exam heat maps stay high-signal.
+   - Author in parallel subagent batches (3–5 concepts per batch) using verified notes/textbook/dossiers.
+   - Run `validate_study_hub.py --course <CODE> --strict-headings` to verify an **acyclic `prerequisites` DAG** (Kahn topological sort) and **0 KaTeX parse errors** before touching questions.
+2. **Deterministic Question Maintenance, Diagrams & Re-Tagging (`maintain_questions.py`):**
+   - Extract embedded PDF figures deterministically (`PyMuPDF`):
+     ```powershell
+     & ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/maintain_questions.py" --course <CODE> --extract-diagrams <PDF_PATH> --pages 2,3 --prefix w2
+     ```
+   - Re-tag every `questions/*.md` file and companion JSON dataset onto new concept slugs and enforce globally unique sequential `"number"` values (`1..N`, ordered `book-` -> `tute-` -> `extra-` -> `exam-`) in one command (zero LLM tokens):
+     ```powershell
+     & ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/maintain_questions.py" --course <CODE> --retag-map <MAP.json> --renumber
+     ```
 3. **Exam-Weighted Solution Waves:**
-   - Never burn quota authoring all 150+ textbook exercise solutions blindly. Prioritize high-yield exam chapters first (e.g., past-exam heat-map chapters) and skip `"isNonExaminable": true` exercises unless explicitly requested.
+   - Never burn quota authoring all 150+ textbook exercise solutions blindly. Prioritize high-yield exam chapters first (e.g., past-exam heat-map chapters), keep `"hints"` + solution structure outlines if full derivations are deferred, and skip `"isNonExaminable": true` exercises unless explicitly requested.
 
 ---
 
-## 4. Layer 2 Lecture Companion Overlays (`courses/<CODE>/lectures/`)
+## 4. Deterministic Layer 2 Lecture Companion Overlays (`courses/<CODE>/lectures/`)
 
-After `course-transcript-harvester` completes Pass 1 (`dossiers/denoised/L*.md`) and Pass 2 (`dossiers/index/`):
-- Distill each official lecture into `courses/<CODE>/lectures/L<NN>_<unit>.md` (JSON frontmatter) containing:
-  - `insights[]`: timestamped spoken analogies, mark traps, and intuition linked to canonical concept `slug`s
-  - `questionHints[]`: live worked hints/pitfalls mapped to `questionId`s
+Once `course-transcript-harvester` completes Pass 1 (`dossiers/denoised/L*.md`), generate **all** `courses/<CODE>/lectures/L<NN>_<unit>.md` overlays **deterministically (zero LLM subagent batches)**:
+
+```powershell
+& ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/distill_lectures_layer2.py" --course <CODE> --preserve-hints --clean-placeholders
+```
+
+- Automatically parses `Executive Summary`, `Lecturer Delta` (`"intuition"`), `Required Hypotheses & Mark Traps` (`"exam_warning"`), `Logistics & Errata` exam-scope rules, `linkedConcepts[]`, `linkedQuestions[]`, and `"sourceAudio"` paths (`raw_files/audio/lecture_<uuid>.m4a`).
+- Optionally supply `--hints-json <PATH>` (or let Local Studio users edit `questionHints[]` and re-run with `--preserve-hints`) if you want a lightweight targeted pass over spoken question hints without regenerating files via LLM.
 - Local Studio (`src/lib/study-storage.ts`) loads these via `GET /api/lectures?course=<CODE>` and overlays them idempotently (`applyLectureInsightsToConcepts`, `applyLectureHintsToQuestion`), stripping transient lecture hints via `stripLectureHintsBlock` before persisting user edits to `userdata/`.
 
 ---
 
 ## 5. Mandatory Verification Pipeline
 
-Before completing any hub update, run all four checks and require zero errors:
+Run the shared deterministic verification gate (`validate_study_hub.py`) from the workspace `.venv` (combining Python schema/DAG/prefix checks, Node `gray-matter` frontmatter parity, `katex.renderToString(..., { throwOnError: true })`, `npm run bundle`, and `npm run build`), requiring exit code `0`:
 
-1. **Python + Node Frontmatter Parity & Acyclic DAG Check:** Verify every `concepts/*.md`, `questions/*.md`, and `lectures/*.md` parses identically in `scripts/bundle_packs.py` and `gray-matter`, with zero cycles in `prerequisites`.
-2. **KaTeX Compilation Sweep:** Render every `$...$` and `$$...$$` expression across modified `concepts/*.md` and `questions/*.md` with `katex.renderToString(..., { throwOnError: true })` (0 errors).
-3. **Pack Bundling:**
-   ```powershell
-   npm run bundle
-   ```
-4. **Production Next.js Build:**
-   ```powershell
-   npm run build
-   ```
-   *(If `src/` TypeScript files were modified, also run `npx eslint <modified-files>` and require 0 errors/warnings.)*
+```powershell
+& ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/validate_study_hub.py" --course <CODE> --strict-headings --bundle --build
+```
+*(If `src/` TypeScript files were modified, also run `npx eslint <modified-files>` and require 0 errors/warnings. Omit `--strict-headings` for legacy courses whose existing concept guides use non-standard headings.)*
