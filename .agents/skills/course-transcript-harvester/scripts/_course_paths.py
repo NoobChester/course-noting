@@ -10,10 +10,12 @@ Stage 0C (filename mode), and `validate_dossiers.py` run without third-party ins
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 UNIT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Ch", re.compile(r"(?:^|[_\-\s])ch(?:apter)?[_\-\s]?0*(\d{1,2})(?=[_\-\s.]|$)", re.IGNORECASE)),
@@ -80,6 +82,33 @@ def add_course_cli_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Explicit path to a standalone course directory (overrides --courses-dir/--course path).",
     )
+
+
+def add_slide_filter_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Register optional `--slides-glob` and `--unit-map` flags for filtering/normalizing slide decks."""
+    parser.add_argument(
+        "--slides-glob",
+        default=None,
+        help="Optional glob pattern filtering slide filenames/original names (e.g. '*__Slides__*.pdf').",
+    )
+    parser.add_argument(
+        "--unit-map",
+        default=None,
+        help="Optional JSON file mapping slide filename substrings to canonical unit codes (e.g. {'Space Curves': 'Wk01'}).",
+    )
+
+
+def load_unit_map(unit_map_path: str | None) -> dict[str, str]:
+    """Load an optional slide-to-unit mapping JSON dictionary."""
+    if not unit_map_path:
+        return {}
+    p = Path(unit_map_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Unit map file not found: {p}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Unit map must be a JSON object: {p}")
+    return {str(k): str(v) for k, v in data.items()}
 
 
 def resolve_course_paths(
@@ -196,6 +225,94 @@ def format_relative_to(path: Path, base: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def parse_unit_id_with_override(
+    filename: str,
+    fallback_index: int = 1,
+    unit_map: dict[str, str] | None = None,
+    alt_names: Iterable[str] = (),
+) -> tuple[str, int, str, str]:
+    """Parse unit ID from filename, honoring explicit `unit_map` substring overrides first."""
+    clean_title = clean_stem_title(filename)
+    if unit_map:
+        candidates = [filename, *(x for x in alt_names if x)]
+        # Longest key match first for specificity
+        for key, target_code in sorted(unit_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+            low_key = key.lower()
+            if any(low_key in c.lower() for c in candidates):
+                prefix, num, code, _ = parse_unit_id(target_code, fallback_index=fallback_index)
+                return prefix, num, code, clean_title or code
+    return parse_unit_id(filename, fallback_index=fallback_index)
+
+
+def load_slide_sources(
+    paths: CoursePaths,
+    slides_glob: str | None = None,
+    unit_map: dict[str, str] | None = None,
+    dedupe_codes: bool = False,
+) -> list[dict[str, Any]]:
+    """Load slide entries from `course_content.json` or `slides/*.pdf` with optional glob and unit-map normalization."""
+    raw_items: list[dict[str, Any]] = []
+    if paths.course_content_json.exists():
+        try:
+            cc = json.loads(paths.course_content_json.read_text(encoding="utf-8"))
+            raw_items = [it for it in cc.get("items", []) if it.get("category") == "slides"]
+        except Exception:
+            raw_items = []
+
+    if not raw_items:
+        for pdf in find_existing_pdfs(paths.slides_dir):
+            raw_items.append({
+                "originalName": pdf.name,
+                "relativePath": format_relative_to(pdf, paths.course_dir),
+                "extractedPath": None,
+            })
+
+    entries: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    idx = 0
+    for it in raw_items:
+        orig = str(it.get("originalName") or "")
+        rel = it.get("relativePath")
+        pdf_path = (paths.course_dir / rel) if rel else (paths.slides_dir / orig)
+        if not pdf_path.exists() and orig:
+            alt = paths.slides_dir / orig
+            if alt.exists():
+                pdf_path = alt
+                rel = format_relative_to(alt, paths.course_dir)
+        if not pdf_path.exists():
+            continue
+
+        orig_name = orig or pdf_path.name
+        if slides_glob:
+            if not (fnmatch.fnmatch(pdf_path.name, slides_glob) or fnmatch.fnmatch(orig_name, slides_glob)):
+                continue
+
+        idx += 1
+        prefix, ch_num, ch_code, title_clean = parse_unit_id_with_override(
+            orig_name,
+            fallback_index=idx,
+            unit_map=unit_map,
+            alt_names=(pdf_path.name, rel or ""),
+        )
+        if dedupe_codes:
+            if ch_code in seen_codes:
+                ch_code = f"{ch_code}_{idx}"
+            seen_codes.add(ch_code)
+
+        entries.append({
+            "unit_prefix": prefix,
+            "ch_num": ch_num,
+            "ch_code": ch_code,
+            "title_clean": title_clean,
+            "original_name": orig_name,
+            "pdf_rel": rel or format_relative_to(pdf_path, paths.course_dir),
+            "pdf_path": pdf_path,
+            "extracted_rel": it.get("extractedPath"),
+        })
+
+    return entries
 
 
 def unique_preserve_order(items: Iterable[str]) -> list[str]:

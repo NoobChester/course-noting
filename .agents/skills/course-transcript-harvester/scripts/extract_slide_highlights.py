@@ -29,10 +29,10 @@ if str(SCRIPT_DIR) not in sys.path:
 from _course_paths import (
     CoursePaths,
     add_course_cli_args,
+    add_slide_filter_cli_args,
     extract_unit_title,
-    find_existing_pdfs,
-    format_relative_to,
-    parse_unit_id,
+    load_slide_sources,
+    load_unit_map,
     resolve_course_paths,
 )
 
@@ -489,50 +489,13 @@ def detect_diagram_page(page: pymupdf.Page, tablet_mode: bool = False) -> dict[s
     return None
 
 
-def load_slide_entries(paths: CoursePaths) -> list[dict[str, Any]]:
+def load_slide_entries(
+    paths: CoursePaths,
+    slides_glob: str | None = None,
+    unit_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """Load slide PDF entries from `course_content.json` or direct directory scan."""
-    entries: list[dict[str, Any]] = []
-    if paths.course_content_json.exists():
-        try:
-            data = json.loads(paths.course_content_json.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-        slide_idx = 0
-        for it in data.get("items", []):
-            if it.get("category") != "slides":
-                continue
-            rel = it.get("relativePath")
-            if not rel:
-                continue
-            pdf_path = paths.course_dir / rel
-            if not pdf_path.exists():
-                continue
-            slide_idx += 1
-            orig = it.get("originalName", pdf_path.name)
-            prefix, ch_num, ch_code, _ = parse_unit_id(orig, fallback_index=slide_idx)
-            entries.append({
-                "unit_prefix": prefix,
-                "ch_num": ch_num,
-                "ch_code": ch_code,
-                "original_name": orig,
-                "pdf_rel": rel,
-                "pdf_path": pdf_path,
-                "extracted_rel": it.get("extractedPath"),
-            })
-
-    if not entries:
-        for idx, pdf_path in enumerate(find_existing_pdfs(paths.slides_dir), 1):
-            prefix, ch_num, ch_code, _ = parse_unit_id(pdf_path.name, fallback_index=idx)
-            entries.append({
-                "unit_prefix": prefix,
-                "ch_num": ch_num,
-                "ch_code": ch_code,
-                "original_name": pdf_path.name,
-                "pdf_rel": format_relative_to(pdf_path, paths.course_dir),
-                "pdf_path": pdf_path,
-                "extracted_rel": None,
-            })
-
+    entries = load_slide_sources(paths, slides_glob=slides_glob, unit_map=unit_map, dedupe_codes=False)
     entries.sort(key=lambda x: (x["unit_prefix"], x["ch_num"], x["original_name"]))
     return entries
 
@@ -540,6 +503,7 @@ def load_slide_entries(paths: CoursePaths) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Stage 0B: Extract color-coded slide highlights & diagram pages.")
     add_course_cli_args(parser)
+    add_slide_filter_cli_args(parser)
     parser.add_argument(
         "--target-color",
         default="auto",
@@ -556,7 +520,8 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    entries = load_slide_entries(paths)
+    unit_map = load_unit_map(args.unit_map)
+    entries = load_slide_entries(paths, slides_glob=args.slides_glob, unit_map=unit_map)
     if not entries:
         print(f"[Stage 0B] No slide PDFs found for {paths.course_code} — skipping gracefully.")
         return 0

@@ -31,10 +31,13 @@ if str(SCRIPT_DIR) not in sys.path:
 from _course_paths import (  # noqa: E402
     CoursePaths,
     add_course_cli_args,
+    add_slide_filter_cli_args,
     extract_pdf_text_pages,
     extract_unit_title,
     find_existing_pdfs,
     format_relative_to,
+    load_slide_sources,
+    load_unit_map,
     parse_unit_id,
     resolve_course_paths,
 )
@@ -580,36 +583,23 @@ def _spoken_word_to_prefix(word: str) -> str:
     return "Unit"
 
 
-def load_slide_catalog(paths: CoursePaths, extra_stopwords: set[str] | None = None) -> list[dict[str, Any]]:
+def load_slide_catalog(
+    paths: CoursePaths,
+    extra_stopwords: set[str] | None = None,
+    slides_glob: str | None = None,
+    unit_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """Build slide unit metadata + TF-IDF keyword profiles from `course_content.json` or `slides/*.pdf`."""
     catalog: list[dict[str, Any]] = []
-    items: list[dict[str, Any]] = []
-    if paths.course_content_json.exists():
-        try:
-            data = json.loads(paths.course_content_json.read_text(encoding="utf-8"))
-            items = [it for it in data.get("items", []) if it.get("category") == "slides"]
-        except Exception:
-            items = []
+    entries = load_slide_sources(paths, slides_glob=slides_glob, unit_map=unit_map, dedupe_codes=True)
 
-    if not items:
-        for pdf in find_existing_pdfs(paths.slides_dir):
-            items.append({
-                "originalName": pdf.name,
-                "relativePath": format_relative_to(pdf, paths.course_dir),
-                "extractedPath": None,
-            })
-
-    seen_codes: set[str] = set()
-    for idx, it in enumerate(items, 1):
-        orig = it.get("originalName", "")
-        if not orig:
-            continue
-        unit_prefix, ch_num, ch_code, title_clean = parse_unit_id(orig, fallback_index=idx)
-        if ch_code in seen_codes:
-            ch_code = f"{ch_code}_{idx}"
-        seen_codes.add(ch_code)
-
-        ext_rel = it.get("extractedPath")
+    for entry in entries:
+        unit_prefix = entry["unit_prefix"]
+        ch_num = entry["ch_num"]
+        ch_code = entry["ch_code"]
+        title_clean = entry["title_clean"]
+        orig = entry["original_name"]
+        ext_rel = entry["extracted_rel"]
         ext_text = ""
         if ext_rel:
             ext_file = paths.course_dir / ext_rel
@@ -617,10 +607,7 @@ def load_slide_catalog(paths: CoursePaths, extra_stopwords: set[str] | None = No
                 ext_text = ext_file.read_text(encoding="utf-8", errors="replace")
 
         if not ext_text:
-            rel_path = it.get("relativePath")
-            pdf_file = (paths.course_dir / rel_path) if rel_path else (paths.slides_dir / orig)
-            if not pdf_file.exists():
-                pdf_file = paths.slides_dir / orig
+            pdf_file = entry["pdf_path"]
             if pdf_file.exists():
                 ext_text = extract_pdf_text_pages(pdf_file)
 
@@ -649,7 +636,7 @@ def load_slide_catalog(paths: CoursePaths, extra_stopwords: set[str] | None = No
             "ch_code": ch_code,
             "title": title,
             "original_name": orig,
-            "pdf_path": it.get("relativePath"),
+            "pdf_path": entry["pdf_rel"],
             "extracted_path": ext_rel,
             "tf": tf,
             "title_tokens": set(title_tokens),
@@ -1058,6 +1045,7 @@ def main() -> int:
         description="Stage 0A: Clean raw STEM transcripts (.txt/.vtt/.srt/.json) & propose chronology."
     )
     add_course_cli_args(parser)
+    add_slide_filter_cli_args(parser)
     parser.add_argument("--output-dir", default=None, help="Optional explicit output directory for cleaned transcripts & _index.md")
     parser.add_argument("--window", type=int, default=75, help="Target reflow window in seconds (default: 75)")
     parser.add_argument("--para-gap", type=int, default=20, help="Silence gap (s) forcing paragraph break (default: 20)")
@@ -1091,7 +1079,13 @@ def main() -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     extra_stopwords = {paths.course_code.lower()}
-    catalog = load_slide_catalog(paths, extra_stopwords=extra_stopwords)
+    unit_map = load_unit_map(args.unit_map)
+    catalog = load_slide_catalog(
+        paths,
+        extra_stopwords=extra_stopwords,
+        slides_glob=args.slides_glob,
+        unit_map=unit_map,
+    )
     catalog_by_code = {c["ch_code"]: c for c in catalog}
 
     records, total_raw_bytes, total_clean_bytes = _process_transcript_list(

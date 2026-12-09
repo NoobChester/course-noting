@@ -27,11 +27,12 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _course_paths import (
     add_course_cli_args,
+    add_slide_filter_cli_args,
     extract_pdf_text_pages,
     extract_unit_title,
     find_existing_pdfs,
-    format_relative_to,
-    parse_unit_id,
+    load_slide_sources,
+    load_unit_map,
     resolve_course_paths,
 )
 
@@ -228,6 +229,7 @@ def extract_notes_terms_by_chapter(notes_text: str) -> dict[int, list[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Stage 0C: Build canonical concept glossary & active syllabus boundary.")
     add_course_cli_args(parser)
+    add_slide_filter_cli_args(parser)
     args = parser.parse_args()
 
     try:
@@ -248,42 +250,49 @@ def main() -> int:
         except Exception:
             pass
 
+    unit_map = load_unit_map(args.unit_map)
+    slide_entries = load_slide_sources(
+        paths,
+        slides_glob=args.slides_glob,
+        unit_map=unit_map,
+        dedupe_codes=True,
+    )
     slides_meta: list[dict[str, Any]] = []
     notes_terms: dict[int, list[str]] = {}
+
+    for entry in slide_entries:
+        ext_rel = entry["extracted_rel"]
+        pdf_rel = entry["pdf_rel"]
+        pdf_path = entry["pdf_path"]
+        ch_code = entry["ch_code"]
+        ext_text = ""
+        if ext_rel and (paths.course_dir / ext_rel).exists():
+            ext_text = (paths.course_dir / ext_rel).read_text(encoding="utf-8", errors="replace")
+        elif pdf_path.exists():
+            ext_text = extract_pdf_text_pages(pdf_path)
+
+        raw_title = extract_unit_title(ext_text, entry["original_name"] or pdf_rel or ch_code)
+        non_exam = ("†" in raw_title) or ("†" in ext_text[:1200]) or bool(
+            hl_by_ch.get(ch_code, {}).get("non_examinable")
+        )
+        slides_meta.append({
+            "unit_prefix": entry["unit_prefix"],
+            "ch_num": entry["ch_num"],
+            "ch_code": ch_code,
+            "title": clean_heading(raw_title) or ch_code,
+            "non_examinable": non_exam,
+            "pdf_path": pdf_rel,
+            "extracted_path": ext_rel,
+            "slide_headings": extract_slide_headings(ext_text) if ext_text else [],
+        })
 
     if paths.course_content_json.exists():
         try:
             cc = json.loads(paths.course_content_json.read_text(encoding="utf-8"))
         except Exception:
             cc = {}
-        slide_idx = 0
         for it in cc.get("items", []):
-            cat = it.get("category")
-            if cat == "slides":
-                slide_idx += 1
-                orig = it.get("originalName", "")
-                pdf_rel = it.get("relativePath")
-                prefix, ch_num, ch_code, _ = parse_unit_id(orig or (pdf_rel or ""), fallback_index=slide_idx)
-                ext_rel = it.get("extractedPath")
-                ext_text = ""
-                if ext_rel and (paths.course_dir / ext_rel).exists():
-                    ext_text = (paths.course_dir / ext_rel).read_text(encoding="utf-8", errors="replace")
-                elif pdf_rel and (paths.course_dir / pdf_rel).exists():
-                    ext_text = extract_pdf_text_pages(paths.course_dir / pdf_rel)
-
-                raw_title = extract_unit_title(ext_text, orig or pdf_rel or ch_code)
-                non_exam = ("†" in raw_title) or bool(hl_by_ch.get(ch_code, {}).get("non_examinable"))
-                slides_meta.append({
-                    "unit_prefix": prefix,
-                    "ch_num": ch_num,
-                    "ch_code": ch_code,
-                    "title": clean_heading(raw_title) or ch_code,
-                    "non_examinable": non_exam,
-                    "pdf_path": pdf_rel,
-                    "extracted_path": ext_rel,
-                    "slide_headings": extract_slide_headings(ext_text) if ext_text else [],
-                })
-            elif cat == "course_notes":
+            if it.get("category") == "course_notes":
                 ext_rel = it.get("extractedPath")
                 pdf_rel = it.get("relativePath")
                 ntxt = ""
@@ -294,26 +303,6 @@ def main() -> int:
                 if ntxt:
                     for ch_k, terms in extract_notes_terms_by_chapter(ntxt).items():
                         notes_terms.setdefault(ch_k, []).extend(terms)
-
-    # Standalone fallback when course_content.json is absent or lacks slide/note items
-    if not slides_meta:
-        for idx, pdf_path in enumerate(find_existing_pdfs(paths.slides_dir), 1):
-            prefix, ch_num, ch_code, _ = parse_unit_id(pdf_path.name, fallback_index=idx)
-            ext_text = extract_pdf_text_pages(pdf_path)
-            raw_title = extract_unit_title(ext_text, pdf_path.name)
-            non_exam = ("†" in raw_title) or ("†" in ext_text[:1200]) or bool(
-                hl_by_ch.get(ch_code, {}).get("non_examinable")
-            )
-            slides_meta.append({
-                "unit_prefix": prefix,
-                "ch_num": ch_num,
-                "ch_code": ch_code,
-                "title": clean_heading(raw_title) or ch_code,
-                "non_examinable": non_exam,
-                "pdf_path": format_relative_to(pdf_path, paths.course_dir),
-                "extracted_path": None,
-                "slide_headings": extract_slide_headings(ext_text) if ext_text else [],
-            })
 
     if not notes_terms:
         for note_pdf in find_existing_pdfs(paths.course_notes_dir):

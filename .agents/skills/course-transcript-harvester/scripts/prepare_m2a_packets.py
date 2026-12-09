@@ -103,6 +103,15 @@ ASR_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\brealls\b|\breels\b", re.I), "reals"),
     (re.compile(r"\beplison\b", re.I), "epsilon"),
     (re.compile(r"\bUFX\b"), "u(x)"),
+    # Differential Geometry & Topology ASR fixes (MATH3701-safe)
+    (re.compile(r"\bgas\s+(curvature|map|curvature's)\b", re.I), lambda m: "Gauss " + m.group(1)),
+    (re.compile(r"\bgaus\s+beneath\b", re.I), "Gauss-Bonnet"),
+    (re.compile(r"\bgaus\b", re.I), "Gauss"),
+    (re.compile(r"\boiler\b", re.I), "Euler"),
+    (re.compile(r"\bchristopher(\s+symbols?)\b", re.I), r"Christoffel\1"),
+    (re.compile(r"\buniverse\s+function\b", re.I), "inverse function"),
+    (re.compile(r"\bfrene\b", re.I), "Frenet"),
+    (re.compile(r"\bwine\s+garden\b", re.I), "Weingarten"),
 ]
 
 # Pure spoken stutters and zero-information comprehension checks (lossless on all math/Q&A/logistics)
@@ -609,6 +618,9 @@ def main() -> int:
     safe_target_bytes = 45000
 
     for lec in lectures:
+        if lec.get("status") in ("empty_recording_skipped", "skipped") or not lec.get("clean_transcript"):
+            print(f"[Stage 0D] Skipping {lec.get('lecture_id', '?')} ({lec.get('status', 'no transcript')})")
+            continue
         clean_path = paths.course_dir / lec["clean_transcript"]
         if not clean_path.exists():
             print(f"ERROR: Missing clean transcript {clean_path}", file=sys.stderr)
