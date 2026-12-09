@@ -93,3 +93,12 @@ Run [scripts/verify_exam_guide.py](./scripts/verify_exam_guide.py) from the work
   2. Verify zero clipped columns, zero overfull math/TikZ boxes, legible font hierarchy, and balanced density across all `<N>` pages (no page `<N+1>` spill and no >25–30% dead whitespace on the final page).
   3. If overflow, clipping, or severe underfill appears, apply the tuning levers in [references/cheat_sheet_spec.md](./references/cheat_sheet_spec.md) and re-run Step 3 until both deterministic checks and visual inspection pass cleanly.
   4. Remove temporary `*_page_*.png` preview images after visual QA passes (unless the user explicitly asks to keep them) so `exam_guide/` remains tidy.
+
+### Optional Step 4: Sync Proof Drill Pack into Interactive `/questions` Cards (Zero LLM Tokens)
+
+When the course also uses the interactive `course-study-hub` web app (`courses/<CODE>/concepts/`), deterministically mirror `exam_guide/proof_drill_pack.md` into interactive SM-2 practice cards (`questions/extra-drill-NN-*.md`, mapping `Statement` → Prompt, `Battle Plan + Mandatory Hypotheses` → `Hints`, and `<details>` → `Official Proof`):
+
+```powershell
+& ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/sync_drill_pack.py" --course <CODE> --clean --renumber
+& ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/validate_study_hub.py" --course <CODE> --bundle
+```

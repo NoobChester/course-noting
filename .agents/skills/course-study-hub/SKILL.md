@@ -75,6 +75,7 @@ Never spend LLM tokens on mechanical extraction, renumbering, bulk re-tagging, v
 | Assign unique sequential question `number` (`1..N`) | `scripts/maintain_questions.py --renumber` | **0 LLM tokens** |
 | Bulk semantic re-tagging & companion JSON sync | `scripts/maintain_questions.py --retag-map <json>` | **0 LLM tokens** |
 | Distill `lectures/L*.md` from `dossiers/denoised/` | `scripts/distill_lectures_layer2.py` | **0 LLM tokens** |
+| Sync `exam_guide/proof_drill_pack.md` → `questions/extra-drill-*.md` | `scripts/sync_drill_pack.py` | **0 LLM tokens** |
 | Parity, DAG, coverage & KaTeX verification gate | `scripts/validate_study_hub.py` | **0 LLM tokens** |
 | Synthesize 12–20 granular `concepts/*.md` guides | Parallel LLM subagent batches | Editorial synthesis |
 | OCR/restore math formulas from PDF sheets & past papers | Visual PDF read + subagents (prompt/hints only when deferred) | Visual/math OCR |
@@ -93,6 +94,10 @@ Never spend LLM tokens on mechanical extraction, renumbering, bulk re-tagging, v
    - Re-tag every `questions/*.md` file and companion JSON dataset onto new concept slugs and enforce globally unique sequential `"number"` values (`1..N`, ordered `book-` -> `tute-` -> `extra-` -> `exam-`) in one command (zero LLM tokens):
      ```powershell
      & ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/maintain_questions.py" --course <CODE> --retag-map <MAP.json> --renumber
+     ```
+   - Sync a `course-exam-guide` `exam_guide/proof_drill_pack.md` directly into SM-2 interactive `/questions` cards (`extra-drill-NN-*.md`, zero LLM tokens):
+     ```powershell
+     & ".\.venv\Scripts\python.exe" ".agents/skills/course-study-hub/scripts/sync_drill_pack.py" --course <CODE> --clean --renumber
      ```
 3. **Exam-Weighted Solution Waves:**
    - Never burn quota authoring all 150+ textbook exercise solutions blindly. Prioritize high-yield exam chapters first (e.g., past-exam heat-map chapters), keep `"hints"` + solution structure outlines if full derivations are deferred, and skip `"isNonExaminable": true` exercises unless explicitly requested.
