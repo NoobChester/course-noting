@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { stripTranscriptFrontmatter } from "@/lib/lecture-media";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
-const COURSES_DIR = path.join(process.cwd(), "courses");
+const COURSES_DIR = resolveRuntimeDir("courses");
 const RAW_TRANSCRIPT_EXTS = new Set([".txt", ".vtt", ".srt"]);
 const CLEAN_TRANSCRIPT_EXTS = new Set([".md", ".txt"]);
 const AUDIO_EXTS = new Set([".m4a", ".mp3", ".wav", ".aac", ".ogg"]);

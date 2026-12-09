@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "prebuild": "python scripts/bundle_packs.py",
-    "build": "next build",
+    "build": "next build --webpack",
     "build:pages": "python scripts/build_pages.py",
     "bundle": "python scripts/bundle_packs.py",
     "start": "next start",

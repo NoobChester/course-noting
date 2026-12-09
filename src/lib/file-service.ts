@@ -13,18 +13,19 @@ import {
 } from "./types";
 import { getUserCourseState, saveUserQuestionData } from "./user-service";
 import { sortConcepts } from "./concept-sort";
+import { resolveRuntimeDir } from "./runtime-paths";
 
-const COURSES_BASE_DIR = path.join(process.cwd(), "courses");
+const COURSES_BASE_DIR = resolveRuntimeDir("courses");
 
 export async function getAllRegisteredCourses(): Promise<CourseMeta[]> {
   try {
-    const entries = await fs.readdir(COURSES_BASE_DIR, { withFileTypes: true });
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ COURSES_BASE_DIR, { withFileTypes: true });
     const courses: CourseMeta[] = [];
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const courseFolder = path.join(COURSES_BASE_DIR, entry.name);
-      const configPath = path.join(courseFolder, "course.json");
+      const courseFolder = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, entry.name);
+      const configPath = path.join(/*turbopackIgnore: true*/ courseFolder, "course.json");
 
       try {
         const configRaw = await fs.readFile(configPath, "utf-8");
@@ -363,7 +364,7 @@ export async function createOrUpdateMasterQuestion(question: Question, courseId?
   try {
     const dir = await resolveQuestionsDir(courseId);
     await fs.mkdir(dir, { recursive: true });
-    const filePath = path.join(dir, `${question.id}.md`);
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, `${question.id}.md`);
     const serializedBody = serializeQuestionSections(question.content);
 
     const frontmatterData = {
@@ -396,13 +397,13 @@ export async function createOrUpdateMasterQuestion(question: Question, courseId?
 export async function getAllConcepts(courseId?: string): Promise<Concept[]> {
   try {
     const dir = await resolveConceptsDir(courseId);
-    const files = await fs.readdir(dir);
+    const files = await fs.readdir(/*turbopackIgnore: true*/ dir);
     const concepts: Concept[] = [];
     const allQuestions = await getAllQuestions(courseId);
 
     for (const file of files) {
       if (!file.endsWith(".md")) continue;
-      const filePath = path.join(dir, file);
+      const filePath = path.join(/*turbopackIgnore: true*/ dir, file);
       const fileContent = await fs.readFile(filePath, "utf-8");
       const { data, content } = matter(fileContent);
 
@@ -435,7 +436,7 @@ export async function getAllConcepts(courseId?: string): Promise<Concept[]> {
 export async function getConceptBySlug(slug: string, courseId?: string): Promise<Concept | null> {
   try {
     const dir = await resolveConceptsDir(courseId);
-    const filePath = path.join(dir, `${slug}.md`);
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, `${slug}.md`);
     const fileContent = await fs.readFile(filePath, "utf-8");
     const { data, content } = matter(fileContent);
 

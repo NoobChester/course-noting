@@ -3,8 +3,9 @@ import { getAllRegisteredCourses } from "@/lib/file-service";
 import fs from "fs/promises";
 import path from "path";
 import { CourseMeta } from "@/lib/types";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
-const COURSES_BASE_DIR = path.join(process.cwd(), "courses");
+const COURSES_BASE_DIR = resolveRuntimeDir("courses");
 
 export async function GET() {
   try {
@@ -25,7 +26,7 @@ export async function POST(req: Request) {
     const courseFolder = body.code.toUpperCase().replace(/[^A-Z0-9]/g, "");
     const courseId = body.id || courseFolder.toLowerCase();
 
-    const targetDir = path.join(COURSES_BASE_DIR, courseFolder);
+    const targetDir = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, courseFolder);
     await fs.mkdir(path.join(targetDir, "questions"), { recursive: true });
     await fs.mkdir(path.join(targetDir, "concepts"), { recursive: true });
     await fs.mkdir(path.join(targetDir, "lectures"), { recursive: true });
@@ -65,11 +66,11 @@ export async function PATCH(req: Request) {
     let existingCourse: CourseMeta | null = null;
 
     try {
-      const entries = await fs.readdir(COURSES_BASE_DIR, { withFileTypes: true });
+      const entries = await fs.readdir(/*turbopackIgnore: true*/ COURSES_BASE_DIR, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
-        const folderPath = path.join(COURSES_BASE_DIR, entry.name);
-        const cfgPath = path.join(folderPath, "course.json");
+        const folderPath = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, entry.name);
+        const cfgPath = path.join(/*turbopackIgnore: true*/ folderPath, "course.json");
         let cfg: CourseMeta | null = null;
         try {
           const raw = await fs.readFile(cfgPath, "utf-8");
@@ -217,10 +218,10 @@ export async function DELETE(req: Request) {
     // 1. Remove course directory from courses/
     let deletedDir = false;
     try {
-      const entries = await fs.readdir(COURSES_BASE_DIR, { withFileTypes: true });
+      const entries = await fs.readdir(/*turbopackIgnore: true*/ COURSES_BASE_DIR, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.isDirectory() && (entry.name.toUpperCase() === cleanCode || entry.name.toLowerCase() === cleanId)) {
-          await fs.rm(path.join(COURSES_BASE_DIR, entry.name), { recursive: true, force: true });
+          await fs.rm(path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, entry.name), { recursive: true, force: true });
           deletedDir = true;
         }
       }

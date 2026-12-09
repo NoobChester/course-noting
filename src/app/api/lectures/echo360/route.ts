@@ -5,20 +5,20 @@ import crypto from "node:crypto";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import matter from "gray-matter";
-import { fetchUNSWCourseOutline } from "../../courses/outline/route";
+import { fetchUNSWCourseOutline } from "@/lib/unsw-outline";
 import { distillLongLecture, preprocessTranscriptWithAnchors } from "@/lib/lecture-ingest";
 import { transcribeAudioWithGemini } from "@/lib/gemini-audio";
 import { loadCourseMaterialContext } from "@/lib/material-extractor";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
 const execFileAsync = promisify(execFile);
 
-const BASE_DIR = process.cwd();
-const SESSION_DIR = path.join(BASE_DIR, ".echo360_session");
-const COOKIES_FILE = path.join(SESSION_DIR, "cookies.json");
-const VAULT_FILE = path.join(SESSION_DIR, "vault.json");
-const COURSES_DIR = path.join(BASE_DIR, "courses");
+const SESSION_DIR = resolveRuntimeDir(".echo360_session");
+const COOKIES_FILE = path.join(/*turbopackIgnore: true*/ SESSION_DIR, "cookies.json");
+const VAULT_FILE = path.join(/*turbopackIgnore: true*/ SESSION_DIR, "vault.json");
+const COURSES_DIR = resolveRuntimeDir("courses");
 
-export function safeMatterStringify(content: string = "", frontmatter: Record<string, any> = {}): string {
+function safeMatterStringify(content: string = "", frontmatter: Record<string, any> = {}): string {
   const cleanContent = String(content || "");
   const cleanFrontmatter: Record<string, any> = {};
   for (const [key, value] of Object.entries(frontmatter)) {
@@ -151,7 +151,7 @@ function extractCookieFromCurl(rawText: string): string {
   return "";
 }
 
-export function parseCookiesFromAnyInput(raw: string): string {
+function parseCookiesFromAnyInput(raw: string): string {
   if (!raw || !raw.trim()) return "";
   const text = raw.trim();
 
@@ -198,7 +198,7 @@ export function parseCookiesFromAnyInput(raw: string): string {
   return sanitized.includes("=") ? sanitized : "";
 }
 
-export function mergeCookies(baseCookie: string, res: Response): string {
+function mergeCookies(baseCookie: string, res: Response): string {
   const cookieMap = new Map<string, string>();
   const addPair = (pair: string) => {
     const trimmed = pair.trim();
@@ -240,7 +240,7 @@ export function mergeCookies(baseCookie: string, res: Response): string {
     .join("; ");
 }
 
-export function extractUrlFromInput(raw: string): string {
+function extractUrlFromInput(raw: string): string {
   if (!raw || !raw.trim()) return "";
   const text = raw.trim().replace(/\^\r?\n\s*/g, " ");
   const curlUrlMatch = text.match(/curl(?:\.exe)?\s+[\^"']*(https?:\/\/[^\s"'^]+)/i);
@@ -1675,7 +1675,7 @@ async function enrichLessonsWithDiskState(lessons: any[], cleanCourse: string): 
   }
 }
 
-export interface VaultSessionItem {
+interface VaultSessionItem {
   id: string;
   courseCode: string;
   courseTitle: string;
@@ -1688,7 +1688,7 @@ export interface VaultSessionItem {
   rawInput?: string;
 }
 
-export async function getVaultSessions(): Promise<VaultSessionItem[]> {
+async function getVaultSessions(): Promise<VaultSessionItem[]> {
   try {
     const raw = await fs.readFile(VAULT_FILE, "utf-8");
     const parsed = JSON.parse(raw);
@@ -1698,7 +1698,7 @@ export async function getVaultSessions(): Promise<VaultSessionItem[]> {
   }
 }
 
-export async function saveVaultSession(item: VaultSessionItem): Promise<VaultSessionItem[]> {
+async function saveVaultSession(item: VaultSessionItem): Promise<VaultSessionItem[]> {
   await fs.mkdir(SESSION_DIR, { recursive: true });
   const current = await getVaultSessions();
   const filtered = current.filter((s) => s.courseCode !== item.courseCode && s.id !== item.id);
@@ -1707,14 +1707,14 @@ export async function saveVaultSession(item: VaultSessionItem): Promise<VaultSes
   return filtered;
 }
 
-export async function deleteVaultSession(id: string): Promise<VaultSessionItem[]> {
+async function deleteVaultSession(id: string): Promise<VaultSessionItem[]> {
   const current = await getVaultSessions();
   const filtered = current.filter((s) => s.id !== id && s.courseCode !== id.toUpperCase());
   await fs.writeFile(VAULT_FILE, JSON.stringify(filtered, null, 2), "utf-8");
   return filtered;
 }
 
-export async function clearVault(): Promise<void> {
+async function clearVault(): Promise<void> {
   try {
     await fs.unlink(VAULT_FILE);
   } catch {}
@@ -1737,7 +1737,7 @@ async function getSavedCookieHeader(): Promise<string> {
   }
 }
 
-export async function resolveActiveCookie(
+async function resolveActiveCookie(
   req: NextRequest,
   clientCookie?: string | null,
   courseId?: string | null
@@ -1780,7 +1780,7 @@ export async function resolveActiveCookie(
   return "";
 }
 
-export function extractSessionMetadata(text: string): {
+function extractSessionMetadata(text: string): {
   courseCode: string | null;
   courseTitle: string | null;
   term: string | null;
@@ -1866,7 +1866,7 @@ export async function GET(req: NextRequest) {
     // Auto-restore sectionUrl from courses/<courseCode>/course.json if missing
     if (!meta.sectionUrl && meta.courseCode) {
       try {
-        const configPath = path.join(COURSES_DIR, meta.courseCode.toUpperCase(), "course.json");
+        const configPath = path.join(/*turbopackIgnore: true*/ COURSES_DIR, meta.courseCode.toUpperCase(), "course.json");
         const cfg = JSON.parse(await fs.readFile(configPath, "utf-8"));
         if (cfg.echo360SectionUrl) {
           meta.sectionUrl = cfg.echo360SectionUrl;
@@ -1999,7 +1999,7 @@ export async function POST(req: NextRequest) {
       // Auto-save discovered section link directly to course.json
       if (meta.courseCode && meta.sectionUrl) {
         try {
-          const courseDir = path.join(COURSES_DIR, meta.courseCode.toUpperCase());
+          const courseDir = path.join(/*turbopackIgnore: true*/ COURSES_DIR, meta.courseCode.toUpperCase());
           await fs.mkdir(courseDir, { recursive: true });
           const configPath = path.join(courseDir, "course.json");
           let config: any = {};
@@ -2107,14 +2107,14 @@ export async function POST(req: NextRequest) {
       // 1. Check if course has a saved echo360SectionUrl in course.json
       let savedSectionUrl = "";
       try {
-        const configRaw = await fs.readFile(path.join(COURSES_DIR, cleanCourse, "course.json"), "utf-8");
+        const configRaw = await fs.readFile(path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse, "course.json"), "utf-8");
         const config = JSON.parse(configRaw);
         if (config.echo360SectionUrl) {
           savedSectionUrl = config.echo360SectionUrl;
         }
       } catch {
         try {
-          const configRaw = await fs.readFile(path.join(COURSES_DIR, cleanCourse.toLowerCase(), "course.json"), "utf-8");
+          const configRaw = await fs.readFile(path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse.toLowerCase(), "course.json"), "utf-8");
           const config = JSON.parse(configRaw);
           if (config.echo360SectionUrl) {
             savedSectionUrl = config.echo360SectionUrl;
@@ -2335,7 +2335,7 @@ export async function POST(req: NextRequest) {
 
           // Save section URL to course.json for this specific detected course
           try {
-            const courseDir = path.join(COURSES_DIR, cleanCourse);
+            const courseDir = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse);
             await fs.mkdir(courseDir, { recursive: true });
             const configPath = path.join(courseDir, "course.json");
             let config: any = {};
@@ -2535,11 +2535,11 @@ export async function POST(req: NextRequest) {
       } = body;
 
       const cleanCourse = courseId.toUpperCase().replace(/[^A-Z0-9]/g, "");
-      const courseDir = path.join(COURSES_DIR, cleanCourse);
-      const lecturesDir = path.join(courseDir, "lectures");
-      const rawDir = path.join(courseDir, "raw_files");
-      const transcriptsDir = path.join(rawDir, "transcripts");
-      const audioDir = path.join(rawDir, "audio");
+      const courseDir = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse);
+      const lecturesDir = path.join(/*turbopackIgnore: true*/ courseDir, "lectures");
+      const rawDir = path.join(/*turbopackIgnore: true*/ courseDir, "raw_files");
+      const transcriptsDir = path.join(/*turbopackIgnore: true*/ rawDir, "transcripts");
+      const audioDir = path.join(/*turbopackIgnore: true*/ rawDir, "audio");
 
       await fs.mkdir(lecturesDir, { recursive: true });
       await fs.mkdir(transcriptsDir, { recursive: true });
@@ -3116,9 +3116,9 @@ export async function POST(req: NextRequest) {
       url = extractUrlFromInput(trimmed);
 
       const cleanCourse = courseId.toUpperCase().replace(/[^A-Z0-9]/g, "");
-      const rawDir = path.join(COURSES_DIR, cleanCourse, "raw_files");
-      const transcriptsDir = path.join(rawDir, "transcripts");
-      const audioDir = path.join(rawDir, "audio");
+      const rawDir = path.join(/*turbopackIgnore: true*/ COURSES_DIR, cleanCourse, "raw_files");
+      const transcriptsDir = path.join(/*turbopackIgnore: true*/ rawDir, "transcripts");
+      const audioDir = path.join(/*turbopackIgnore: true*/ rawDir, "audio");
 
       await fs.mkdir(transcriptsDir, { recursive: true });
       await fs.mkdir(audioDir, { recursive: true });

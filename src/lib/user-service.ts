@@ -7,13 +7,14 @@ import {
   parseBackupPayload,
   sanitizeCourseId
 } from "./backup-format";
+import { resolveRuntimeDir } from "./runtime-paths";
 
-const USER_DATA_DIR = path.join(process.cwd(), "userdata");
+const USER_DATA_DIR = resolveRuntimeDir("userdata");
 
 export async function ensureUserDataDir(courseId?: string): Promise<string> {
   await fs.mkdir(USER_DATA_DIR, { recursive: true });
   if (courseId) {
-    const courseFolder = path.join(USER_DATA_DIR, courseId.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const courseFolder = path.join(/*turbopackIgnore: true*/ USER_DATA_DIR, courseId.toLowerCase().replace(/[^a-z0-9]/g, ""));
     await fs.mkdir(courseFolder, { recursive: true });
     return courseFolder;
   }
@@ -22,7 +23,7 @@ export async function ensureUserDataDir(courseId?: string): Promise<string> {
 
 export function getUserStateFilePath(courseId: string): string {
   const cleanId = courseId.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return path.join(USER_DATA_DIR, cleanId, "state.json");
+  return path.join(/*turbopackIgnore: true*/ USER_DATA_DIR, cleanId, "state.json");
 }
 
 export async function getUserCourseState(courseId: string): Promise<CourseUserState> {

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
-const COURSES_DIR = path.join(process.cwd(), "courses");
+const COURSES_DIR = resolveRuntimeDir("courses");
 
 function createSafeWebStream(fileStream: fs.ReadStream, signal?: AbortSignal): ReadableStream<Uint8Array> {
   let closed = false;

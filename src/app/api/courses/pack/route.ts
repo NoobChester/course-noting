@@ -21,8 +21,8 @@ import {
   LectureInsight,
   QuestionHintInsight
 } from "@/lib/types";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
-const REPO_ROOT = process.cwd();
 const ALLOWED_TEXT_EXTS = new Set([".md", ".json", ".tex", ".sty", ".ps1", ".txt"]);
 const SKIP_DIRS = new Set(["raw_files", "node_modules", ".git", "uploads", "audio", "slides"]);
 const CLEAN_TRANSCRIPT_EXTS = new Set([".md", ".txt"]);
@@ -295,7 +295,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid course identifier in cnpack" }, { status: 400 });
     }
 
-    const targetDir = path.join(/*turbopackIgnore: true*/ REPO_ROOT, "courses", cleanCode);
+    const targetDir = path.join(/*turbopackIgnore: true*/ resolveRuntimeDir("courses"), cleanCode);
     await fs.mkdir(path.join(/*turbopackIgnore: true*/ targetDir, "concepts"), { recursive: true });
     await fs.mkdir(path.join(/*turbopackIgnore: true*/ targetDir, "questions"), { recursive: true });
     await fs.mkdir(path.join(/*turbopackIgnore: true*/ targetDir, "lectures"), { recursive: true });
@@ -376,7 +376,7 @@ export async function POST(req: Request) {
     }
 
     // 5. Write Web Packs to public/data/
-    const publicDataDir = path.join(/*turbopackIgnore: true*/ REPO_ROOT, "public", "data");
+    const publicDataDir = resolveRuntimeDir("public", "data");
     await fs.mkdir(publicDataDir, { recursive: true });
 
     if (basePack) {

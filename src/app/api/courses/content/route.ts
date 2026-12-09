@@ -8,9 +8,9 @@ import {
   reindexCourseMaterials,
   saveExtractedSidecar
 } from "@/lib/material-extractor";
+import { resolveRuntimeDir } from "@/lib/runtime-paths";
 
-const BASE_DIR = process.cwd();
-const COURSES_BASE_DIR = path.join(BASE_DIR, "courses");
+const COURSES_BASE_DIR = resolveRuntimeDir("courses");
 
 // GET: List all uploaded course content for a course (with optional per-week coverage check)
 export async function GET(req: NextRequest) {
@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
 
     const cleanCourse = courseId.toUpperCase().replace(/[^A-Z0-9]/g, "");
     const safeCategory = category.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    const targetDir = path.join(COURSES_BASE_DIR, cleanCourse, "raw_files", safeCategory);
+    const targetDir = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse, "raw_files", safeCategory);
     await fs.mkdir(targetDir, { recursive: true });
 
     // Determine week
@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
     const buffer = Buffer.from(await file.arrayBuffer());
 
     // Update course_content.json manifest
-    const manifestPath = path.join(COURSES_BASE_DIR, cleanCourse, "course_content.json");
+    const manifestPath = path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse, "course_content.json");
     let manifest: { items: any[]; lastUpdated: string } = { items: [], lastUpdated: new Date().toISOString() };
     try {
       const raw = await fs.readFile(manifestPath, "utf-8");
@@ -150,7 +150,7 @@ export async function POST(req: NextRequest) {
           id: itemId,
           originalName: baseName,
           savedFileName: entryTargetFileName,
-          relativePath: path.relative(path.join(COURSES_BASE_DIR, cleanCourse), entryTargetFilePath).replace(/\\/g, "/"),
+          relativePath: path.relative(path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse), entryTargetFilePath).replace(/\\/g, "/"),
           category: safeCategory,
           categoryName,
           week: entryWeek,
@@ -210,7 +210,7 @@ export async function POST(req: NextRequest) {
       id: itemId,
       originalName: file.name,
       savedFileName: targetFileName,
-      relativePath: path.relative(path.join(COURSES_BASE_DIR, cleanCourse), targetFilePath).replace(/\\/g, "/"),
+      relativePath: path.relative(path.join(/*turbopackIgnore: true*/ COURSES_BASE_DIR, cleanCourse), targetFilePath).replace(/\\/g, "/"),
       category: safeCategory,
       categoryName,
       week,

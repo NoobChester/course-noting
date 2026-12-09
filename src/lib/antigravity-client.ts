@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { resolveRuntimeDir } from "./runtime-paths";
 
 export const DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen-high";
 
@@ -109,15 +110,15 @@ export const PROOF_REVIEW_JSON_SCHEMA: Record<string, unknown> = {
  */
 export async function resolveCourseWorkspaceDir(
   courseId: string,
-  baseDir: string = process.cwd()
+  baseDir?: string
 ): Promise<string | undefined> {
-  const coursesRoot = path.join(baseDir, "courses");
+  const coursesRoot = baseDir ? path.join(/*turbopackIgnore: true*/ baseDir, "courses") : resolveRuntimeDir("courses");
   const clean = courseId.trim();
   if (!clean) return undefined;
 
   const candidates = [clean.toUpperCase(), clean.toLowerCase(), clean];
   for (const name of candidates) {
-    const dir = path.join(coursesRoot, name);
+    const dir = path.join(/*turbopackIgnore: true*/ coursesRoot, name);
     try {
       const st = await fs.stat(dir);
       if (st.isDirectory()) return dir;
@@ -281,7 +282,7 @@ export async function describeCourseWorkspace(courseDir: string): Promise<string
   }
 
   try {
-    await fs.access(path.join(courseDir, "course_content.json"));
+    await fs.access(path.join(/*turbopackIgnore: true*/ courseDir, "course_content.json"));
     sections.push("- course_content.json (compiled course questions, concepts, and syllabus metadata)");
   } catch {
     // Optional
